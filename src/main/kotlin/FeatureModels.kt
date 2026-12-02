@@ -107,7 +107,10 @@ const val SHOP_DIRECTIONS_MAX_LENGTH = 1000
 /** The largest amount accepted in one cell of the daily accounts, in øre (1,000,000 kr). */
 const val ACCOUNT_AMOUNT_MAX_ORE = 100_000_000L
 
-/** One day of a therapist's accounts. Amounts are øre; total = cash - mobilepay - revolut - food. */
+/**
+ * One day of a therapist's accounts. Amounts are øre; total = cash - mobilepay - mobilepay2 - revolut - food.
+ * `mobilepay` is the MobilePay1 column.
+ */
 @Serializable
 data class AccountDayDto(
     val day: String,
@@ -116,6 +119,7 @@ data class AccountDayDto(
     val revolut: Long = 0,
     val food: Long = 0,
     val total: Long = 0,
+    val mobilepay2: Long = 0,
 )
 
 /** Every date of a month with the month totals (`totals.day` holds the month, yyyy-MM). */
@@ -139,7 +143,11 @@ data class SavePriceListRequest(val priceList: String)
 /** The most job lines one therapist can have on one day. */
 const val ACCOUNT_JOB_MAX_LINES = 20
 
-/** One job line of a day. `line` is the position (1 first); the total is calculated by the server. */
+/**
+ * One job line of a day. `line` is the position (1 first); the total is calculated by the server.
+ * `mobilepay` is the MobilePay1 column. `mobilepay2` is null in a request from an app version that has no
+ * MobilePay2 column; the server then keeps the stored value of that line. A response always carries a value.
+ */
 @Serializable
 data class AccountJobDto(
     val line: Int,
@@ -148,6 +156,7 @@ data class AccountJobDto(
     val revolut: Long = 0,
     val food: Long = 0,
     val total: Long = 0,
+    val mobilepay2: Long? = null,
 )
 
 /** The stored job lines of one day (lines with no amounts are absent) and the day totals. */

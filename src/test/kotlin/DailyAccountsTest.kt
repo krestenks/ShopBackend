@@ -40,8 +40,8 @@ class DailyAccountsTest {
         return Setup(db, f, shopA, shopB, mai, zed)
     }
 
-    private fun job(line: Int, cash: Long = 0, mobilepay: Long = 0, revolut: Long = 0, food: Long = 0) =
-        AccountJobDto(line, cash, mobilepay, revolut, food)
+    private fun job(line: Int, cash: Long = 0, mobilepay: Long = 0, revolut: Long = 0, food: Long = 0, mobilepay2: Long? = null) =
+        AccountJobDto(line = line, cash = cash, mobilepay = mobilepay, revolut = revolut, food = food, mobilepay2 = mobilepay2)
 
     @Test
     fun `a month lists every date, with zero for days that were not entered`() {
@@ -88,6 +88,58 @@ class DailyAccountsTest {
         assertEquals(16500L, saved.totals.food)
         assertEquals(60000 - 20000 - 30000 - 16500L, saved.totals.total)
         assertEquals(saved.jobs.sumOf { it.total }, saved.totals.total)
+    }
+
+    @Test
+    fun `MobilePay1 and MobilePay2 are both subtracted and summed in the line, the day and the month`() {
+        val s = setup()
+        val saved = s.db.saveAccountsDay(
+            s.therapist, day10,
+            listOf(job(1, cash = 50000, mobilepay = 10000, mobilepay2 = 7000, food = 500), job(2, mobilepay2 = 300)),
+        )
+        assertEquals(50000 - 10000 - 7000 - 500L, saved.jobs[0].total)
+        assertEquals(7000L, saved.jobs[0].mobilepay2)
+        assertEquals(-300L, saved.jobs[1].total, "a job with only MobilePay2 is stored and negative")
+        assertEquals(10000L, saved.totals.mobilepay)
+        assertEquals(7300L, saved.totals.mobilepay2)
+        assertEquals(50000 - 10000 - 7300 - 500L, saved.totals.total)
+        val m = s.db.getAccountsMonth(s.therapist, november)
+        assertEquals(7300L, m.days[9].mobilepay2)
+        assertEquals(7300L, m.totals.mobilepay2)
+        assertEquals(10000L, m.totals.mobilepay)
+        assertEquals(50000 - 10000 - 7300 - 500L, m.totals.total)
+        assertEquals(m.days.sumOf { it.total }, m.totals.total)
+    }
+
+    @Test
+    fun `a request without MobilePay2 keeps the stored value of that line, and an explicit zero clears it`() {
+        val s = setup()
+        s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, cash = 1000, mobilepay2 = 400), job(2, mobilepay2 = 250)))
+        // An app version with no MobilePay2 column sends null for it.
+        val oldApp = s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, cash = 1200), job(2), job(3, cash = 5)))
+        assertEquals(400L, oldApp.jobs[0].mobilepay2, "line 1 keeps its MobilePay2")
+        assertEquals(1200L, oldApp.jobs[0].cash, "the other fields are replaced")
+        assertEquals(listOf(1, 2, 3), oldApp.jobs.map { it.line }, "a line with only a stored MobilePay2 is kept")
+        assertEquals(250L, oldApp.jobs[1].mobilepay2)
+        assertEquals(0L, oldApp.jobs[2].mobilepay2, "a new line has none")
+        // An explicit zero is a value.
+        val cleared = s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, cash = 1200, mobilepay2 = 0), job(2, mobilepay2 = 0)))
+        assertEquals(listOf(1), cleared.jobs.map { it.line })
+        assertEquals(0L, cleared.jobs[0].mobilepay2)
+        // A line that is left out is removed with its MobilePay2, and a later line at that position starts at zero.
+        s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, cash = 1, mobilepay2 = 9)))
+        s.db.saveAccountsDay(s.therapist, day10, listOf(job(2, cash = 2)))
+        assertEquals(0L, s.db.getAccountsDay(s.therapist, day10).totals.mobilepay2)
+    }
+
+    @Test
+    fun `a negative or too large MobilePay2 is refused`() {
+        val s = setup()
+        assertThrows(IllegalArgumentException::class.java) { s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, mobilepay2 = -1))) }
+        assertThrows(IllegalArgumentException::class.java) { s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, mobilepay2 = ACCOUNT_AMOUNT_MAX_ORE + 1))) }
+        assertEquals(0, s.jobRowCount(s.therapist))
+        s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, mobilepay2 = ACCOUNT_AMOUNT_MAX_ORE)))
+        assertEquals(ACCOUNT_AMOUNT_MAX_ORE, s.db.getAccountsMonth(s.therapist, november).totals.mobilepay2)
     }
 
     @Test

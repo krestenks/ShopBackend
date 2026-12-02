@@ -1060,6 +1060,8 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             "ALTER TABLE employees ADD COLUMN owner_id INTEGER",
             // Free text price list per therapist (text and emojis), sent as an SMS from the message thread
             "ALTER TABLE employees ADD COLUMN price_list TEXT",
+            // Second MobilePay column of the daily accounts; the existing mobilepay column is MobilePay1
+            "ALTER TABLE account_jobs ADD COLUMN mobilepay2 INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE services  ADD COLUMN owner_id INTEGER",
             "ALTER TABLE customers ADD COLUMN owner_id INTEGER",
             "ALTER TABLE app_account ADD COLUMN owner_id INTEGER",
@@ -6958,13 +6960,14 @@ class DataBase(dbFileName: String = "ShopManager.db") {
 
     /**
      * One month of accounts for a therapist: every date of the month with the sum of its job
-     * lines, and the month totals. Amounts are øre. A total is cash minus MobilePay, Revolut and food.
+     * lines, and the month totals. Amounts are øre. A total is cash minus MobilePay1, MobilePay2, Revolut and food.
      */
     fun getAccountsMonth(employeeId: Int, month: java.time.YearMonth): AccountsMonthDto {
         val entered = HashMap<String, AccountDayDto>()
         connection.prepareStatement(
             """
-            SELECT day, SUM(cash) AS cash, SUM(mobilepay) AS mobilepay, SUM(revolut) AS revolut, SUM(food) AS food
+            SELECT day, SUM(cash) AS cash, SUM(mobilepay) AS mobilepay, SUM(mobilepay2) AS mobilepay2,
+                   SUM(revolut) AS revolut, SUM(food) AS food
             FROM account_jobs WHERE employee_id = ? AND day >= ? AND day <= ? GROUP BY day
             """.trimIndent()
         ).use { stmt ->
@@ -6974,41 +6977,48 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             val rs = stmt.executeQuery()
             while (rs.next()) {
                 val day = rs.getString("day")
-                entered[day] = accountDay(day, rs.getLong("cash"), rs.getLong("mobilepay"), rs.getLong("revolut"), rs.getLong("food"))
+                entered[day] = accountDay(day, rs.getLong("cash"), rs.getLong("mobilepay"), rs.getLong("mobilepay2"), rs.getLong("revolut"), rs.getLong("food"))
             }
         }
         val days = (1..month.lengthOfMonth()).map { d ->
             val key = month.atDay(d).toString()
-            entered[key] ?: accountDay(key, 0, 0, 0, 0)
+            entered[key] ?: accountDay(key, 0, 0, 0, 0, 0)
         }
         val totals = accountDay(
             month.toString(),
-            days.sumOf { it.cash }, days.sumOf { it.mobilepay }, days.sumOf { it.revolut }, days.sumOf { it.food },
+            days.sumOf { it.cash }, days.sumOf { it.mobilepay }, days.sumOf { it.mobilepay2 },
+            days.sumOf { it.revolut }, days.sumOf { it.food },
         )
         return AccountsMonthDto(month.toString(), days, totals)
     }
 
-    private fun accountDay(day: String, cash: Long, mobilepay: Long, revolut: Long, food: Long) =
-        AccountDayDto(day, cash, mobilepay, revolut, food, cash - mobilepay - revolut - food)
+    private fun accountDay(day: String, cash: Long, mobilepay: Long, mobilepay2: Long, revolut: Long, food: Long) =
+        AccountDayDto(day, cash, mobilepay, revolut, food, cash - mobilepay - mobilepay2 - revolut - food, mobilepay2)
 
     /** The stored job lines of one day, in line order, with the day totals. Empty lines are not stored. */
     fun getAccountsDay(employeeId: Int, date: java.time.LocalDate): AccountDayJobsDto {
         val jobs = ArrayList<AccountJobDto>()
         connection.prepareStatement(
-            "SELECT line, cash, mobilepay, revolut, food FROM account_jobs WHERE employee_id = ? AND day = ? ORDER BY line"
+            "SELECT line, cash, mobilepay, mobilepay2, revolut, food FROM account_jobs WHERE employee_id = ? AND day = ? ORDER BY line"
         ).use { stmt ->
             stmt.setInt(1, employeeId)
             stmt.setString(2, date.toString())
             val rs = stmt.executeQuery()
             while (rs.next()) {
-                val cash = rs.getLong("cash"); val mobilepay = rs.getLong("mobilepay")
+                val cash = rs.getLong("cash"); val mobilepay = rs.getLong("mobilepay"); val mobilepay2 = rs.getLong("mobilepay2")
                 val revolut = rs.getLong("revolut"); val food = rs.getLong("food")
-                jobs += AccountJobDto(rs.getInt("line"), cash, mobilepay, revolut, food, cash - mobilepay - revolut - food)
+                jobs += AccountJobDto(
+                    line = rs.getInt("line"), cash = cash, mobilepay = mobilepay, revolut = revolut, food = food,
+                    total = cash - mobilepay - mobilepay2 - revolut - food, mobilepay2 = mobilepay2,
+                )
             }
         }
         return AccountDayJobsDto(
             date.toString(), jobs,
-            accountDay(date.toString(), jobs.sumOf { it.cash }, jobs.sumOf { it.mobilepay }, jobs.sumOf { it.revolut }, jobs.sumOf { it.food }),
+            accountDay(
+                date.toString(), jobs.sumOf { it.cash }, jobs.sumOf { it.mobilepay }, jobs.sumOf { it.mobilepay2 ?: 0L },
+                jobs.sumOf { it.revolut }, jobs.sumOf { it.food },
+            ),
         )
     }
 
@@ -7016,37 +7026,48 @@ class DataBase(dbFileName: String = "ShopManager.db") {
      * Replaces all job lines of one day in one transaction. A line with every amount zero is not
      * stored. Throws IllegalArgumentException (shown to the app) for a line number outside
      * 1..ACCOUNT_JOB_MAX_LINES, a repeated line, or an amount that is negative or above the limit.
+     * A line without a mobilepay2 value (a request from an app version with no MobilePay2 column) keeps
+     * the stored MobilePay2 of the same line.
      */
     fun saveAccountsDay(employeeId: Int, date: java.time.LocalDate, jobs: List<AccountJobDto>): AccountDayJobsDto {
         val seen = HashSet<Int>()
         for (j in jobs) {
             if (j.line < 1 || j.line > ACCOUNT_JOB_MAX_LINES) throw IllegalArgumentException("Job line must be 1 to $ACCOUNT_JOB_MAX_LINES")
             if (!seen.add(j.line)) throw IllegalArgumentException("Job line ${j.line} is given twice")
-            for (amount in listOf(j.cash, j.mobilepay, j.revolut, j.food)) {
+            for (amount in listOf(j.cash, j.mobilepay, j.mobilepay2 ?: 0L, j.revolut, j.food)) {
                 if (amount < 0) throw IllegalArgumentException("Amounts cannot be negative")
                 if (amount > ACCOUNT_AMOUNT_MAX_ORE) throw IllegalArgumentException("An amount is above the limit of ${ACCOUNT_AMOUNT_MAX_ORE / 100} kr")
             }
         }
         val now = System.currentTimeMillis()
         inTransaction {
+            val storedMobilepay2 = HashMap<Int, Long>()
+            connection.prepareStatement("SELECT line, mobilepay2 FROM account_jobs WHERE employee_id = ? AND day = ?").use { stmt ->
+                stmt.setInt(1, employeeId)
+                stmt.setString(2, date.toString())
+                val rs = stmt.executeQuery()
+                while (rs.next()) storedMobilepay2[rs.getInt("line")] = rs.getLong("mobilepay2")
+            }
             connection.prepareStatement("DELETE FROM account_jobs WHERE employee_id = ? AND day = ?").use { stmt ->
                 stmt.setInt(1, employeeId)
                 stmt.setString(2, date.toString())
                 stmt.executeUpdate()
             }
             for (j in jobs) {
-                if (j.cash == 0L && j.mobilepay == 0L && j.revolut == 0L && j.food == 0L) continue
+                val mobilepay2 = j.mobilepay2 ?: storedMobilepay2[j.line] ?: 0L
+                if (j.cash == 0L && j.mobilepay == 0L && mobilepay2 == 0L && j.revolut == 0L && j.food == 0L) continue
                 connection.prepareStatement(
-                    "INSERT INTO account_jobs (employee_id, day, line, cash, mobilepay, revolut, food, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                    "INSERT INTO account_jobs (employee_id, day, line, cash, mobilepay, mobilepay2, revolut, food, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 ).use { stmt ->
                     stmt.setInt(1, employeeId)
                     stmt.setString(2, date.toString())
                     stmt.setInt(3, j.line)
                     stmt.setLong(4, j.cash)
                     stmt.setLong(5, j.mobilepay)
-                    stmt.setLong(6, j.revolut)
-                    stmt.setLong(7, j.food)
-                    stmt.setLong(8, now)
+                    stmt.setLong(6, mobilepay2)
+                    stmt.setLong(7, j.revolut)
+                    stmt.setLong(8, j.food)
+                    stmt.setLong(9, now)
                     stmt.executeUpdate()
                 }
             }
