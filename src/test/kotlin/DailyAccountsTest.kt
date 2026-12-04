@@ -262,4 +262,49 @@ class DailyAccountsTest {
         assertNull(parseAccountsDate("2026-11"))
         assertNull(parseAccountsDate("10 Nov"))
     }
+
+    @Test
+    fun `settled days are left out of the unsettled sums`() {
+        val s = setup()
+        s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, cash = 10000, mobilepay = 2000)))
+        s.db.saveAccountsDay(s.therapist, LocalDate.of(2026, 11, 11), listOf(job(1, cash = 5000, revolut = 500)))
+        var m = s.db.getAccountsMonth(s.therapist, november)
+        assertEquals(15000L, m.unsettled.cash)
+        assertEquals(12500L, m.unsettled.total)
+        assertTrue(m.days.none { it.settled })
+        s.db.setAccountsSettled(s.therapist, listOf("2026-11-10"), true)
+        m = s.db.getAccountsMonth(s.therapist, november)
+        assertTrue(m.days.first { it.day == "2026-11-10" }.settled)
+        assertEquals(5000L, m.unsettled.cash)
+        assertEquals(4500L, m.unsettled.total)
+        assertEquals(15000L, m.totals.cash, "the month totals still include settled days")
+        assertTrue(s.db.getAccountsDay(s.therapist, day10).settled)
+        s.db.setAccountsSettled(s.therapist, listOf("2026-11-10"), false)
+        assertEquals(15000L, s.db.getAccountsMonth(s.therapist, november).unsettled.cash)
+    }
+
+    @Test
+    fun `changing a settled day removes the mark, saving it unchanged keeps it`() {
+        val s = setup()
+        s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, cash = 10000)))
+        s.db.setAccountsSettled(s.therapist, listOf("2026-11-10"), true)
+        assertTrue(s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, cash = 10000))).settled, "same amounts")
+        assertTrue(s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, cash = 10000), job(2))).settled, "an empty line is not a change")
+        assertTrue(!s.db.saveAccountsDay(s.therapist, day10, listOf(job(1, cash = 10100))).settled, "a changed amount")
+        s.db.setAccountsSettled(s.therapist, listOf("2026-11-10"), true)
+        assertTrue(!s.db.saveAccountsDay(s.therapist, day10, emptyList()).settled, "all lines removed")
+    }
+
+    @Test
+    fun `the settled mark is per therapist and a request is checked`() {
+        val s = setup()
+        s.db.setAccountsSettled(s.therapist, listOf("2026-11-10", "2026-11-10"), true)
+        assertTrue(!s.db.getAccountsDay(s.otherOwnerTherapist, day10).settled)
+        assertThrows(IllegalArgumentException::class.java) { s.db.setAccountsSettled(s.therapist, emptyList(), true) }
+        assertThrows(IllegalArgumentException::class.java) { s.db.setAccountsSettled(s.therapist, listOf("2026-11-31"), true) }
+        assertThrows(IllegalArgumentException::class.java) {
+            s.db.setAccountsSettled(s.therapist, List(63) { "2026-11-10" }, true)
+        }
+        assertTrue(s.db.getAccountsDay(s.therapist, day10).settled, "a refused request changes nothing")
+    }
 }

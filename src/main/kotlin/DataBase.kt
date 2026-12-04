@@ -822,6 +822,14 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             );
             """,
             """
+            CREATE TABLE IF NOT EXISTS account_settled (
+                employee_id INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                settled_at INTEGER NOT NULL,
+                PRIMARY KEY (employee_id, day)
+            );
+            """,
+            """
             CREATE TABLE IF NOT EXISTS services (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
@@ -6980,16 +6988,56 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                 entered[day] = accountDay(day, rs.getLong("cash"), rs.getLong("mobilepay"), rs.getLong("mobilepay2"), rs.getLong("revolut"), rs.getLong("food"))
             }
         }
+        val settled = settledDays(employeeId, month.atDay(1).toString(), month.atEndOfMonth().toString())
         val days = (1..month.lengthOfMonth()).map { d ->
             val key = month.atDay(d).toString()
-            entered[key] ?: accountDay(key, 0, 0, 0, 0, 0)
+            (entered[key] ?: accountDay(key, 0, 0, 0, 0, 0)).copy(settled = key in settled)
         }
-        val totals = accountDay(
-            month.toString(),
-            days.sumOf { it.cash }, days.sumOf { it.mobilepay }, days.sumOf { it.mobilepay2 },
-            days.sumOf { it.revolut }, days.sumOf { it.food },
+        fun sums(label: String, list: List<AccountDayDto>) = accountDay(
+            label,
+            list.sumOf { it.cash }, list.sumOf { it.mobilepay }, list.sumOf { it.mobilepay2 },
+            list.sumOf { it.revolut }, list.sumOf { it.food },
         )
-        return AccountsMonthDto(month.toString(), days, totals)
+        return AccountsMonthDto(month.toString(), days, sums(month.toString(), days), sums(month.toString(), days.filter { !it.settled }))
+    }
+
+    /** The dates from `first` to `last` (yyyy-MM-dd, both included) that are marked settled for the therapist. */
+    private fun settledDays(employeeId: Int, first: String, last: String): Set<String> {
+        val result = HashSet<String>()
+        connection.prepareStatement("SELECT day FROM account_settled WHERE employee_id = ? AND day >= ? AND day <= ?").use { stmt ->
+            stmt.setInt(1, employeeId)
+            stmt.setString(2, first)
+            stmt.setString(3, last)
+            val rs = stmt.executeQuery()
+            while (rs.next()) result += rs.getString("day")
+        }
+        return result
+    }
+
+    /**
+     * Marks the days as settled, or removes the mark. Throws IllegalArgumentException (shown to the app) for no
+     * days, more than ACCOUNT_SETTLE_MAX_DAYS days, or a text that is not a date.
+     */
+    fun setAccountsSettled(employeeId: Int, days: List<String>, settled: Boolean) {
+        if (days.isEmpty()) throw IllegalArgumentException("No days given")
+        if (days.size > ACCOUNT_SETTLE_MAX_DAYS) throw IllegalArgumentException("At most $ACCOUNT_SETTLE_MAX_DAYS days at a time")
+        val dates = days.map { text ->
+            runCatching { java.time.LocalDate.parse(text) }.getOrNull()?.toString()
+                ?: throw IllegalArgumentException("$text is not a date (yyyy-MM-dd)")
+        }.distinct()
+        val now = System.currentTimeMillis()
+        inTransaction {
+            for (day in dates) {
+                val sql = if (settled) "INSERT OR REPLACE INTO account_settled (employee_id, day, settled_at) VALUES (?, ?, ?)"
+                else "DELETE FROM account_settled WHERE employee_id = ? AND day = ?"
+                connection.prepareStatement(sql).use { stmt ->
+                    stmt.setInt(1, employeeId)
+                    stmt.setString(2, day)
+                    if (settled) stmt.setLong(3, now)
+                    stmt.executeUpdate()
+                }
+            }
+        }
     }
 
     private fun accountDay(day: String, cash: Long, mobilepay: Long, mobilepay2: Long, revolut: Long, food: Long) =
@@ -7013,12 +7061,14 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                 )
             }
         }
+        val settled = date.toString() in settledDays(employeeId, date.toString(), date.toString())
         return AccountDayJobsDto(
             date.toString(), jobs,
             accountDay(
                 date.toString(), jobs.sumOf { it.cash }, jobs.sumOf { it.mobilepay }, jobs.sumOf { it.mobilepay2 ?: 0L },
                 jobs.sumOf { it.revolut }, jobs.sumOf { it.food },
-            ),
+            ).copy(settled = settled),
+            settled,
         )
     }
 
@@ -7027,7 +7077,8 @@ class DataBase(dbFileName: String = "ShopManager.db") {
      * stored. Throws IllegalArgumentException (shown to the app) for a line number outside
      * 1..ACCOUNT_JOB_MAX_LINES, a repeated line, or an amount that is negative or above the limit.
      * A line without a mobilepay2 value (a request from an app version with no MobilePay2 column) keeps
-     * the stored MobilePay2 of the same line.
+     * the stored MobilePay2 of the same line. A change of any amount removes the settled mark of the day;
+     * a save that leaves every amount as stored keeps it.
      */
     fun saveAccountsDay(employeeId: Int, date: java.time.LocalDate, jobs: List<AccountJobDto>): AccountDayJobsDto {
         val seen = HashSet<Int>()
@@ -7042,12 +7093,17 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         val now = System.currentTimeMillis()
         inTransaction {
             val storedMobilepay2 = HashMap<Int, Long>()
-            connection.prepareStatement("SELECT line, mobilepay2 FROM account_jobs WHERE employee_id = ? AND day = ?").use { stmt ->
+            val storedAmounts = HashMap<Int, List<Long>>()
+            connection.prepareStatement("SELECT line, cash, mobilepay, mobilepay2, revolut, food FROM account_jobs WHERE employee_id = ? AND day = ?").use { stmt ->
                 stmt.setInt(1, employeeId)
                 stmt.setString(2, date.toString())
                 val rs = stmt.executeQuery()
-                while (rs.next()) storedMobilepay2[rs.getInt("line")] = rs.getLong("mobilepay2")
+                while (rs.next()) {
+                    storedMobilepay2[rs.getInt("line")] = rs.getLong("mobilepay2")
+                    storedAmounts[rs.getInt("line")] = listOf(rs.getLong("cash"), rs.getLong("mobilepay"), rs.getLong("mobilepay2"), rs.getLong("revolut"), rs.getLong("food"))
+                }
             }
+            val newAmounts = HashMap<Int, List<Long>>()
             connection.prepareStatement("DELETE FROM account_jobs WHERE employee_id = ? AND day = ?").use { stmt ->
                 stmt.setInt(1, employeeId)
                 stmt.setString(2, date.toString())
@@ -7056,6 +7112,7 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             for (j in jobs) {
                 val mobilepay2 = j.mobilepay2 ?: storedMobilepay2[j.line] ?: 0L
                 if (j.cash == 0L && j.mobilepay == 0L && mobilepay2 == 0L && j.revolut == 0L && j.food == 0L) continue
+                newAmounts[j.line] = listOf(j.cash, j.mobilepay, mobilepay2, j.revolut, j.food)
                 connection.prepareStatement(
                     "INSERT INTO account_jobs (employee_id, day, line, cash, mobilepay, mobilepay2, revolut, food, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 ).use { stmt ->
@@ -7068,6 +7125,13 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                     stmt.setLong(7, j.revolut)
                     stmt.setLong(8, j.food)
                     stmt.setLong(9, now)
+                    stmt.executeUpdate()
+                }
+            }
+            if (newAmounts != storedAmounts) {
+                connection.prepareStatement("DELETE FROM account_settled WHERE employee_id = ? AND day = ?").use { stmt ->
+                    stmt.setInt(1, employeeId)
+                    stmt.setString(2, date.toString())
                     stmt.executeUpdate()
                 }
             }

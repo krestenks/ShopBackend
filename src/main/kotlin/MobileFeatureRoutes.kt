@@ -124,6 +124,23 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         call.respond(saved)
     }
 
+    put("/api/mobile/therapists/{id}/accounts-settled") {
+        val login = authenticateManager() ?: return@put
+        if (login.role != "manager") return@put call.respond(HttpStatusCode.Forbidden, "Managers only")
+        val ownerId = resolveOwnerId(login, db) ?: return@put call.respond(HttpStatusCode.Forbidden, "No owner")
+        val id = call.parameters["id"]?.toIntOrNull() ?: return@put call.respond(HttpStatusCode.BadRequest, "Missing id")
+        val body = runCatching { call.receive<SetSettledRequest>() }.getOrNull()
+            ?: return@put call.respond(HttpStatusCode.BadRequest, "Invalid request body")
+        if (db.getTherapistForOwner(id, ownerId) == null) return@put call.respond(HttpStatusCode.NotFound, "Therapist not found")
+        try {
+            db.setAccountsSettled(id, body.days, body.settled)
+        } catch (e: IllegalArgumentException) {
+            return@put call.respond(HttpStatusCode.BadRequest, e.message ?: "Invalid value")
+        }
+        println("[MobileApi/accounts] manager=${login.managerId} therapist=$id settled=${body.settled} days=${body.days.size}")
+        call.respond(HttpStatusCode.OK, mapOf("ok" to true))
+    }
+
     // ── Price list per therapist ──────────────────────────────────────────────
 
     // Read by a manager of the shop's owner and by the shop's own login; only managers can edit.

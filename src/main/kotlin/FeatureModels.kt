@@ -120,11 +120,27 @@ data class AccountDayDto(
     val food: Long = 0,
     val total: Long = 0,
     val mobilepay2: Long = 0,
+    val settled: Boolean = false,
 )
 
-/** Every date of a month with the month totals (`totals.day` holds the month, yyyy-MM). */
+/**
+ * Every date of a month with the month totals (`totals.day` holds the month, yyyy-MM).
+ * `unsettled` holds the sums of the days that are not marked settled.
+ */
 @Serializable
-data class AccountsMonthDto(val month: String, val days: List<AccountDayDto>, val totals: AccountDayDto)
+data class AccountsMonthDto(
+    val month: String,
+    val days: List<AccountDayDto>,
+    val totals: AccountDayDto,
+    val unsettled: AccountDayDto = AccountDayDto(""),
+)
+
+/** Marks the given days (yyyy-MM-dd) of a therapist as settled, or as not settled. */
+@Serializable
+data class SetSettledRequest(val days: List<String>, val settled: Boolean)
+
+/** The most days one settle request can name. */
+const val ACCOUNT_SETTLE_MAX_DAYS = 62
 
 /** The longest price list text, in UTF-16 characters (an emoji counts as 2, as in an SMS). */
 const val PRICE_LIST_MAX_LENGTH = 1000
@@ -159,9 +175,9 @@ data class AccountJobDto(
     val mobilepay2: Long? = null,
 )
 
-/** The stored job lines of one day (lines with no amounts are absent) and the day totals. */
+/** The stored job lines of one day (lines with no amounts are absent), the day totals and whether the day is settled. */
 @Serializable
-data class AccountDayJobsDto(val day: String, val jobs: List<AccountJobDto>, val totals: AccountDayDto)
+data class AccountDayJobsDto(val day: String, val jobs: List<AccountJobDto>, val totals: AccountDayDto, val settled: Boolean = false)
 
 /** All job lines of the day. Lines left out are removed. The totals are ignored. */
 @Serializable
