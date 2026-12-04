@@ -155,11 +155,11 @@ Not changed:
   card of a trunk that is down, so it also covers a modem that enumerates after the rule is installed.
 - Nothing is installed on the EliteDesk: the test rule was removed, and all eight trunks use their old card names.
 
-## W4 staged, 2026-11-19 (not applied)
+## W4 applied, 2026-11-19 (card id pinning)
 
-`scripts/pin-alsa-ids-at-reboot.sh` is on the server at `/home/phone/pin-alsa-ids-at-reboot.sh`. The dry run (the default) lists the
-trunk config lines, the database rows and the udev rule that it would write. Every card id named in the config and database
-equals an id in the rule (checked). `--apply` stops the backend and Asterisk, backs up the config and database, writes the new
-names and the rule, and reboots the host. It refuses unless Asterisk shows no active channel and all trunks are `Free`.
-The outage is about 3 minutes. Not applied: it needs a time with the shops closed.
-Rollback: restore the two backup files it prints, delete `/etc/udev/rules.d/89-ec25-alsa-names.rules`, reboot.
+`scripts/pin-alsa-ids-at-reboot.sh` ran with `--apply` at 23:05 on 2026-11-19 (server copy `/home/phone/pin-alsa-ids-at-reboot.sh`).
+It wrote `/etc/udev/rules.d/89-ec25-alsa-names.rules`, rewrote the sound card ids in the trunk config and the database,
+and rebooted the host (up since 23:05:48). The backups are `/home/phone/quectel_shops.conf.before-pin-20261119-230504` and
+`/home/phone/shop.db.before-pin-20261119-230504`. The script refuses unless Asterisk shows no active channel and all trunks are `Free`.
+After the reboot all eight trunks are `Free` and the card ids in the config equal the pinned ids in the rule.
+Rollback: restore the two backup files, delete the rule file, reboot.
