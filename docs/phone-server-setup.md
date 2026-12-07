@@ -149,7 +149,15 @@ TRANSLATE_LLM_URL=http://127.0.0.1:18089/v1
 TRANSLATE_LLM_MODEL=hy-mt2
 TRANSLATE_PROMPT_STYLE=hy_mt
 TRANSLATE_OLLAMA_THINK_OFF=false
+TRANSLATE_DANISH_URL=http://127.0.0.1:18090/v1
 ```
+
+A second service, [translate-da](../deploy/translate-da.service), runs EuroMoE-2.6B on
+`127.0.0.1:18090` for the Danish-to-English step
+(`EuroMoE-2.6B-A0.6B-Instruct-2512.Q4_K_M.gguf`, from
+`mradermacher/EuroMoE-2.6B-A0.6B-Instruct-2512-GGUF`). A message goes to it when it has two or more
+common Danish words and more of them than common English words. Hy-MT2 does the step instead when
+the call fails or the result is still Danish.
 
 ## 7. Stable modem naming (per shop)
 

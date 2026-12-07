@@ -241,6 +241,7 @@ object ShopBackend {
         val translationService: telephony.TranslationService? = if (!translateUrl.isNullOrBlank()) {
             val translationConfig = telephony.TranslationConfig(
                 url = translateUrl,
+                danishUrl = System.getenv("TRANSLATE_DANISH_URL")?.trim()?.takeIf { it.isNotBlank() },
                 // TRANSLATE_PROMPT_STYLE=hy_mt for Hy-MT models; any other value is the instruction prompt.
                 promptStyle = if (System.getenv("TRANSLATE_PROMPT_STYLE")?.trim().equals("hy_mt", ignoreCase = true))
                     telephony.PromptStyle.HY_MT else telephony.PromptStyle.INSTRUCTION,

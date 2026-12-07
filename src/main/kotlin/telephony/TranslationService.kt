@@ -49,6 +49,8 @@ data class TranslationConfig(
     val ollamaThinkOff: Boolean = true,
     /** The prompt format the model is trained on. */
     val promptStyle: PromptStyle = PromptStyle.INSTRUCTION,
+    /** OpenAI-compatible endpoint of a model for Danish to English. Null = use [url] for all languages. */
+    val danishUrl: String? = null,
 )
 
 /** INSTRUCTION is for general chat models, HY_MT for Tencent's Hy-MT translation models. */
@@ -116,7 +118,9 @@ class TranslationService(private val config: TranslationConfig) {
         gate.withPermit {
             // Stage 1: normalise any source language to English for a more accurate final hop.
             val english = if (config.pivotThroughEnglish && target != "en") {
-                translateOnce(source, "en", reinforced = false, temperature = 0.0) ?: return@withPermit null
+                translateDanish(source)
+                    ?: translateOnce(source, "en", reinforced = false, temperature = 0.0)
+                    ?: return@withPermit null
             } else {
                 source
             }
@@ -132,6 +136,17 @@ class TranslationService(private val config: TranslationConfig) {
 
             if (!isUsable(out, target)) null else out?.trim()?.takeIf { it.isNotBlank() }
         }
+    }
+
+    /**
+     * Danish to English with the Danish model. Returns null when no Danish model is configured, the
+     * text is not Danish, the call fails, or the result is still Danish.
+     */
+    private suspend fun translateDanish(text: String): String? {
+        val url = config.danishUrl ?: return null
+        if (!looksDanish(text)) return null
+        val prompt = "Translate the following Danish text message into English. Reply with only the translation.\n\n$text"
+        return chatOpenAi(prompt, 0.0, url)?.takeUnless { looksDanish(it) }
     }
 
     /** One translation hop. Instruction + fenced text in a single user turn (see class note). */
@@ -172,10 +187,10 @@ class TranslationService(private val config: TranslationConfig) {
 
     /** One chat call with a single user turn. Returns trimmed content or null. */
     private suspend fun chat(user: String, temperature: Double): String? =
-        if (config.ollamaThinkOff) chatOllamaNative(user, temperature) else chatOpenAi(user, temperature)
+        if (config.ollamaThinkOff) chatOllamaNative(user, temperature) else chatOpenAi(user, temperature, config.url)
 
     /** OpenAI-compatible `/chat/completions` call (portable; cannot disable thinking). */
-    private suspend fun chatOpenAi(user: String, temperature: Double): String? {
+    private suspend fun chatOpenAi(user: String, temperature: Double, url: String): String? {
         val requestBody = buildJsonObject {
             put("model", config.model)
             put("stream", false)
@@ -185,7 +200,7 @@ class TranslationService(private val config: TranslationConfig) {
             })
         }
         return try {
-            val responseBody = client.post("${config.url.trimEnd('/')}/chat/completions") {
+            val responseBody = client.post("${url.trimEnd('/')}/chat/completions") {
                 contentType(ContentType.Application.Json)
                 setBody(requestBody.toString())
             }.body<String>()
@@ -197,7 +212,7 @@ class TranslationService(private val config: TranslationConfig) {
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
         } catch (e: Exception) {
-            println("[Translate] failed (${config.url}, model=${config.model}): ${e.message}")
+            println("[Translate] failed ($url): ${e.message}")
             System.out.flush()
             null
         }
@@ -269,4 +284,22 @@ class TranslationService(private val config: TranslationConfig) {
         )
         return s.any { ch -> Character.isLetter(ch) && Character.UnicodeBlock.of(ch) in foreign }
     }
+}
+
+private val danishWords = setOf(
+    "jeg", "dig", "mig", "du", "hej", "hejsa", "ikke", "hvad", "hvor", "hvornår", "koster", "pris", "prisen",
+    "har", "kan", "vil", "er", "det", "og", "til", "med", "uden", "tak", "tid", "nu", "dag", "imorgen",
+    "morgen", "adresse", "adressen", "gerne", "komme", "kommer", "åben", "åbent", "ledig", "meget",
+    "på", "så", "der", "vi", "skal", "ved", "ingen", "søde", "desværre", "lyder", "lækkert", "mange",
+)
+private val englishWords = setOf(
+    "the", "you", "your", "are", "can", "have", "what", "is", "and", "how", "much", "do", "i'm", "my",
+    "me", "hi", "hello", "where", "when", "now", "for", "with", "of", "it", "be", "will",
+)
+
+/** True when [text] has two or more common Danish words, and more of them than common English words. */
+internal fun looksDanish(text: String): Boolean {
+    val words = Regex("[\\p{L}']+").findAll(text.lowercase()).map { it.value }.toList()
+    val danish = words.count { it in danishWords }
+    return danish >= 2 && danish > words.count { it in englishWords }
 }
