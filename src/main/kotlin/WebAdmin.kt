@@ -975,6 +975,11 @@ class WebAdmin(
             post("/managers/pool/add") { changePool(call, add = true) }
             post("/managers/pool/remove") { changePool(call, add = false) }
 
+            // Duty decides whether a pooled manager is actually rung. Managers normally set it
+            // themselves in the app; this route sets it for a manager who has no phone yet, or
+            // who must be taken out of rotation from here.
+            post("/managers/duty") { changeDuty(call) }
+
             get("/managers/delete") {
                 val id = call.request.queryParameters["id"]?.toIntOrNull()
                 val impOwnerId = call.impersonatedOwnerId()
@@ -4706,6 +4711,40 @@ class WebAdmin(
      *
      * While an owner is impersonated, both the shop and the manager must belong to that owner.
      */
+    /**
+     * Sets one manager on or off duty. A manager with no duty row counts as on duty, so this is
+     * also how a never-seen manager is taken out of rotation. Routing reads duty per call, so no
+     * reprovisioning is needed.
+     *
+     * While an owner is impersonated, the manager must belong to that owner.
+     */
+    private suspend fun changeDuty(call: ApplicationCall) {
+        val params = call.receiveParameters()
+        val managerId = params["managerId"]?.toIntOrNull()
+        val onDuty = params["onDuty"]?.lowercase()?.let { it == "true" || it == "on" || it == "1" }
+        if (managerId == null || onDuty == null) {
+            call.respond(
+                HttpStatusCode.BadRequest,
+                "managerId (numeric) and onDuty (true/false) are required.",
+            )
+            return
+        }
+        val manager = db.getManagerById(managerId)
+        if (manager == null) {
+            call.respond(HttpStatusCode.NotFound, "No manager with id $managerId.")
+            return
+        }
+        val impOwnerId = call.impersonatedOwnerId()
+        if (impOwnerId != null && !db.isManagerOwnedBy(managerId, impOwnerId)) {
+            call.respond(HttpStatusCode.Forbidden, "Manager $managerId belongs to another owner.")
+            return
+        }
+
+        db.setManagerDuty(managerId, onDuty)
+        val state = if (db.isManagerOnDuty(managerId)) "on duty" else "off duty"
+        call.respond(HttpStatusCode.OK, "Manager $managerId (${manager.name}) is now $state.")
+    }
+
     private suspend fun changePool(call: ApplicationCall, add: Boolean) {
         val params = call.receiveParameters()
         val shopId = params["shopId"]?.toIntOrNull()

@@ -123,6 +123,41 @@ class ManagerOwnerAndPoolTest {
         assertEquals(listOf(id), db.getShopPoolManagerIds(8), "shop 8 must be untouched")
     }
 
+    // ── Duty ─────────────────────────────────────────────────────────────────
+
+    @Test
+    fun `a manager with no duty row counts as on duty`() {
+        val db = freshDb()
+        val id = db.addManagerForOwner(1, "Sky", "sky", "pw", null)
+        assertTrue(db.isManagerOnDuty(id), "absent duty row means on duty")
+    }
+
+    @Test
+    fun `setting a manager off duty takes them out of the shop's ring list`() {
+        val db = freshDb()
+        val onCall = db.addManagerForOwner(1, "Jiji", "jiji", "pw", null)
+        val resting = db.addManagerForOwner(1, "Sky", "sky", "pw", null)
+        db.setShopPool(7, listOf(onCall, resting))
+
+        db.setManagerDuty(resting, false)
+
+        assertFalse(db.isManagerOnDuty(resting))
+        assertEquals(listOf(onCall), db.getOnDutyManagerIdsForShop(7).sorted())
+        assertTrue(
+            db.getShopPoolManagerIds(7).contains(resting),
+            "off duty removes them from the ring list, not from the pool",
+        )
+    }
+
+    @Test
+    fun `duty can be set back on`() {
+        val db = freshDb()
+        val id = db.addManagerForOwner(1, "Cat", "cat", "pw", null)
+        db.setManagerDuty(id, false)
+        db.setManagerDuty(id, true)
+        assertTrue(db.isManagerOnDuty(id))
+    }
+
     @Test
     fun `a pooled manager covers the shop`() {
         val db = freshDb()
