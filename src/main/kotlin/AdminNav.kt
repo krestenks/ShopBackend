@@ -23,6 +23,7 @@ val adminNavGroups: List<SidebarGroup> = listOf(
         SidebarItem("/services", "Services", "🧾"),
         SidebarItem("/employees", "Employees", "👥"),
         SidebarItem("/availability", "Availability", "🟢"),
+        SidebarItem("/managers/matrix", "Duty and pools", "☑️"),
         SidebarItem("/appointments", "Appointments", "📅"),
         SidebarItem("/customers", "Customers", "👤"),
         SidebarItem("/test-booking-link", "Booking link", "🔗"),

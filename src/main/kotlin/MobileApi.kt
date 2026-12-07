@@ -175,6 +175,8 @@ data class MeResponse(
     val username: String?,
     /** Manager opted-in to open the web backend (admin UI) inside the app. Default false. */
     val webAdminAccess: Boolean = false,
+    /** Manager may set any manager's duty and call pools (the "Call pools" screen). Default false. */
+    val canManagePools: Boolean = false,
 )
 
 /** SIP registration details for the manager app's softphone (Asterisk mode only). */
@@ -357,6 +359,31 @@ class MobileApi(
     private val telephonyService: telephony.TelephonyService,
     private val asteriskAdmin: asterisk.AsteriskAdmin? = null,
 ) {
+    private val callPoolMatrix = CallPoolMatrix(db)
+
+    /**
+     * The caller's manager id and owner id when the caller is a manager with can_manage_pools
+     * and an owner; otherwise responds 401/403 and returns null.
+     */
+    private suspend fun PipelineContext<Unit, ApplicationCall>.authorizePoolManager(): Pair<Int, Int>? {
+        val loginInfo = authenticateManager() ?: return null
+        val managerId = loginInfo.managerId
+        if (loginInfo.role != "manager" || managerId == null) {
+            call.respond(HttpStatusCode.Forbidden, "Managers only")
+            return null
+        }
+        if (!db.getManagerCanManagePools(managerId)) {
+            call.respond(HttpStatusCode.Forbidden, "No permission to manage call pools")
+            return null
+        }
+        val ownerId = db.getOwnerIdForManager(managerId)
+        if (ownerId == null) {
+            call.respond(HttpStatusCode.Forbidden, "Manager has no owner")
+            return null
+        }
+        return managerId to ownerId
+    }
+
     fun setupRoutes(routing: Route) {
         routing {
 
@@ -1118,6 +1145,34 @@ class MobileApi(
                 }
 
                 // ─────────────────────────────────────────────────────────────
+                // Duty and call pools of every manager of the caller's owner. Only for
+                // managers with can_manage_pools, read from the database on every call.
+                // ─────────────────────────────────────────────────────────────
+
+                /** GET /api/mobile/pools → [CallPoolMatrixView] */
+                get("/api/mobile/pools") {
+                    val (_, ownerId) = authorizePoolManager() ?: return@get
+                    call.respond(callPoolMatrix.load(ownerId))
+                }
+
+                /** POST /api/mobile/pools  body [CallPoolChangeRequest] → [CallPoolChangeResult] */
+                post("/api/mobile/pools") {
+                    val (managerId, ownerId) = authorizePoolManager() ?: return@post
+                    val body = runCatching { call.receive<CallPoolChangeRequest>() }.getOrNull()
+                        ?: return@post call.respond(HttpStatusCode.BadRequest, "Invalid request body")
+                    val applied = try {
+                        callPoolMatrix.apply(ownerId, body.changes)
+                    } catch (e: CallPoolMatrix.RefusedException) {
+                        return@post call.respond(HttpStatusCode.BadRequest, e.message ?: "Refused")
+                    }
+                    if (applied.poolChanged) {
+                        asteriskAdmin?.let { adm -> runCatching { adm.provisioner.reprovisionRouting() } }
+                    }
+                    applied.lines.forEach { println("[Pools] by=mgr$managerId $it") }
+                    call.respond(CallPoolChangeResult(applied.lines, callPoolMatrix.load(ownerId)))
+                }
+
+                // ─────────────────────────────────────────────────────────────
                 // Push (FCM) device-token registration. Used to wake on-duty
                 // managers on an incoming call (Phase 5; sender not yet live).
                 // ─────────────────────────────────────────────────────────────
@@ -1482,6 +1537,7 @@ class MobileApi(
                         shopId = loginInfo.shopId,
                         username = username,
                         webAdminAccess = webAdminAccess,
+                        canManagePools = loginInfo.managerId?.let { db.getManagerCanManagePools(it) } ?: false,
                     ))
                 }
 

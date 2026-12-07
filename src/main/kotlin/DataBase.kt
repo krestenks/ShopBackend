@@ -1083,6 +1083,8 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             "ALTER TABLE managers ADD COLUMN sip_password TEXT",
             // Per-manager opt-in: allow opening the web backend (admin UI) inside the app. Default off.
             "ALTER TABLE managers ADD COLUMN web_admin_access INTEGER NOT NULL DEFAULT 0",
+            // Per-manager permission: edit duty and call pools from the app. Default off.
+            "ALTER TABLE managers ADD COLUMN can_manage_pools INTEGER NOT NULL DEFAULT 0",
             // ── Customer retention: durable activity stamp + two-stage deletion ──
             // Activity used to be inferred from sms_message/voice_call rows, but those are deleted
             // by communication retention FIRST, so a customer looked inactive as soon as their
@@ -3734,6 +3736,23 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         }
     }
 
+    /** Whether this manager may edit duty and call pools from the app. Default off. */
+    fun getManagerCanManagePools(id: Int): Boolean {
+        connection.prepareStatement("SELECT can_manage_pools FROM managers WHERE id = ?").use { stmt ->
+            stmt.setInt(1, id)
+            val rs = stmt.executeQuery()
+            return rs.next() && rs.getInt(1) != 0
+        }
+    }
+
+    fun setManagerCanManagePools(id: Int, allowed: Boolean) {
+        connection.prepareStatement("UPDATE managers SET can_manage_pools = ? WHERE id = ?").use { stmt ->
+            stmt.setInt(1, if (allowed) 1 else 0)
+            stmt.setInt(2, id)
+            stmt.executeUpdate()
+        }
+    }
+
     private fun hash(input: String): String {
         return MessageDigest.getInstance("SHA-256")
             .digest(input.toByteArray())
@@ -3951,6 +3970,23 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             stmt.setInt(1, shopId)
             stmt.setInt(2, managerId)
             stmt.executeUpdate()
+        }
+    }
+
+    /**
+     * Applies duty and pool changes in one transaction: either all are written or none.
+     * The caller validates ownership and primary-manager cells first (see [CallPoolMatrix]).
+     */
+    fun applyCallPoolChanges(changes: List<CallPoolChange>) {
+        if (changes.isEmpty()) return
+        inTransaction {
+            for (c in changes) {
+                when {
+                    c.shopId == null -> setManagerDuty(c.managerId, c.value)
+                    c.value -> addManagerToShopPool(c.shopId, c.managerId)
+                    else -> removeManagerFromShopPool(c.shopId, c.managerId)
+                }
+            }
         }
     }
 

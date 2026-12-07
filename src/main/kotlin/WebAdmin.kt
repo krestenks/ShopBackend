@@ -25,6 +25,8 @@ class WebAdmin(
 
     data class AdminSession(val username: String)
 
+    private val callPoolMatrix = CallPoolMatrix(db)
+
     /** Session stored for an authenticated owner web-login. */
     data class OwnerSession(val ownerId: Int, val ownerName: String)
 
@@ -742,7 +744,7 @@ class WebAdmin(
                     div("panel") {
                         h3 { +"Manager duty & phone health" }
                         p("hint") {
-                            +"$onCount of ${managers.size} manager(s) on duty. Managers set duty in the app (Availability); no row yet = on duty by default. "
+                            +"$onCount of ${managers.size} manager(s) on duty. Managers set duty in the app (Availability), or on the Duty and pools page; no row yet = on duty by default. "
                             +"Signal / battery / connection come from each phone's ~60s report — \"—\" means the phone is on an older app build that doesn't send it, and a stale \"last seen\" or red warning flags a phone likely to miss calls."
                         }
                         table {
@@ -886,6 +888,12 @@ class WebAdmin(
                                 }
                                 p("hint") { +"Off by default. When on, this manager's app shows an \"Admin\" item that opens this site over the tunnel (they still log in here)." }
 
+                                label {
+                                    checkBoxInput { name = "can_manage_pools"; checked = db.getManagerCanManagePools(manager.id) }
+                                    +" Can manage duty and call pools in the app"
+                                }
+                                p("hint") { +"Off by default. When on, this manager's app shows \"Call pools\", where they can set any manager's duty and call pools." }
+
                                 br()
                                 submitInput(classes = "btn primary") { value = "Save changes" }
                             }
@@ -962,6 +970,7 @@ class WebAdmin(
                     if (impOwnerId == null || db.isManagerOwnedBy(id, impOwnerId)) {
                         db.updateManager(id, name, phone, username)
                         db.setManagerWebAdminAccess(id, params["web_admin_access"] == "on")
+                        db.setManagerCanManagePools(id, params["can_manage_pools"] == "on")
                     }
                 }
                 call.respondRedirect("/managers")
@@ -979,6 +988,25 @@ class WebAdmin(
             // themselves in the app; this route sets it for a manager who has no phone yet, or
             // who must be taken out of rotation from here.
             post("/managers/duty") { changeDuty(call) }
+
+            // Duty and call pools of every manager for every shop, on one page.
+            get("/managers/matrix") { respondCallPoolMatrix(call) }
+            post("/managers/matrix") {
+                val params = call.receiveParameters()
+                val changes = parseMatrixChanges(params)
+                val (msg, err) = try {
+                    val applied = callPoolMatrix.apply(call.impersonatedOwnerId(), changes)
+                    if (applied.poolChanged) {
+                        asteriskAdmin?.let { adm -> runCatching { adm.provisioner.reprovisionRouting() } }
+                    }
+                    val lines = applied.lines
+                    lines.forEach { println("[Pools] by=web-admin $it") }
+                    (if (lines.isEmpty()) "Nothing changed." else "Saved: " + lines.joinToString("; ") + ".") to null
+                } catch (e: CallPoolMatrix.RefusedException) {
+                    null to "Not saved: ${e.message}"
+                }
+                respondCallPoolMatrix(call, msg, err)
+            }
 
             get("/managers/delete") {
                 val id = call.request.queryParameters["id"]?.toIntOrNull()
@@ -4595,6 +4623,11 @@ class WebAdmin(
                                     +" Allow opening the web backend inside the app"
                                 }
                                 br()
+                                label {
+                                    checkBoxInput { name = "can_manage_pools"; checked = db.getManagerCanManagePools(id) }
+                                    +" Can manage duty and call pools in the app"
+                                }
+                                br()
                                 submitInput(classes = "btn primary") { value = "Save" }
                             }
                             hr()
@@ -4677,6 +4710,7 @@ class WebAdmin(
                 val phone = params["phone"]?.trim().orEmpty()
                 if (name.isNotBlank() && username.isNotBlank()) db.updateManager(id, name, phone, username)
                 db.setManagerWebAdminAccess(id, params["web_admin_access"] == "on")
+                db.setManagerCanManagePools(id, params["can_manage_pools"] == "on")
                 call.respondRedirect("/owner/managers")
             }
 
@@ -4704,13 +4738,118 @@ class WebAdmin(
         }
     }
 
+    /** Form field key of a matrix cell: `<managerId>_duty` or `<managerId>_<shopId>`. */
+    private fun matrixCellKey(managerId: Int, shopId: Int?): String = "${managerId}_${shopId ?: "duty"}"
+
     /**
-     * Adds or removes one manager in one shop's call pool, then reprovisions routing so the
-     * dialplan matches the database. Responds in plain text: the caller is a script or a form,
-     * not a page.
-     *
-     * While an owner is impersonated, both the shop and the manager must belong to that owner.
+     * Reads the matrix form. Each editable cell has a hidden `o_<key>` with the value as loaded
+     * and a checkbox `c_<key>`. Only cells whose checkbox differs from the loaded value become
+     * changes, so a value changed elsewhere after the page was loaded is left alone.
      */
+    private fun parseMatrixChanges(params: Parameters): List<CallPoolChange> =
+        params.names().filter { it.startsWith("o_") }.mapNotNull { name ->
+            val key = name.removePrefix("o_")
+            val parts = key.split("_")
+            val managerId = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+            val shopId = when (val s = parts.getOrNull(1)) {
+                "duty" -> null
+                else -> s?.toIntOrNull() ?: return@mapNotNull null
+            }
+            val loaded = params[name] == "1"
+            val now = params["c_$key"] == "on"
+            if (loaded == now) null else CallPoolChange(managerId, shopId, now)
+        }
+
+    /** Renders `/managers/matrix`: one row per manager, an On duty column, then one column per shop. */
+    private suspend fun respondCallPoolMatrix(call: ApplicationCall, message: String? = null, error: String? = null) {
+        val view = callPoolMatrix.load(call.impersonatedOwnerId())
+        val onDuty = view.managers.associate { it.id to it.onDuty }
+        call.respondAdminPage(
+            titleText = "Duty and call pools",
+            subtitle = "Who is on duty, and which shops' calls each manager receives",
+            activePath = "/managers/matrix",
+        ) {
+            message?.let { div("panel") { style = "background:#e6f4ea;color:#137333;"; +it } }
+            error?.let { div("panel") { style = "background:#fce8e6;color:#b3261e;font-weight:600;"; +it } }
+            div("panel") {
+                p("hint") {
+                    +"A ticked shop cell puts the manager in that shop's call pool. Only managers on duty are rung. "
+                    +"A cell marked \"primary\" is the shop's primary manager; change it on the shop page. "
+                    +"Only the cells you change are saved."
+                }
+                form(action = "/managers/matrix", method = FormMethod.post) {
+                    div {
+                        style = "overflow-x:auto;"
+                        table {
+                            thead {
+                                tr {
+                                    th { +"Manager" }
+                                    th { style = "text-align:center;"; +"On duty" }
+                                    for (shop in view.shops) {
+                                        th {
+                                            style = "text-align:center;"
+                                            +shop.name
+                                            if (!shop.hasLine) {
+                                                br()
+                                                span { style = "color:#5f6368;font-size:11px;font-weight:normal;"; +"no line" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            tbody {
+                                for (m in view.managers) {
+                                    tr {
+                                        td { +m.name }
+                                        td {
+                                            style = "text-align:center;"
+                                            val key = matrixCellKey(m.id, null)
+                                            hiddenInput { name = "o_$key"; value = if (m.onDuty) "1" else "0" }
+                                            checkBoxInput { name = "c_$key"; checked = m.onDuty }
+                                        }
+                                        for (shop in view.shops) {
+                                            td {
+                                                style = "text-align:center;"
+                                                if (shop.id in m.primaryShopIds) {
+                                                    checkBoxInput { checked = true; disabled = true }
+                                                    div { style = "color:#5f6368;font-size:11px;"; +"primary" }
+                                                } else {
+                                                    val key = matrixCellKey(m.id, shop.id)
+                                                    val inPool = shop.id in m.poolShopIds
+                                                    hiddenInput { name = "o_$key"; value = if (inPool) "1" else "0" }
+                                                    checkBoxInput { name = "c_$key"; checked = inPool }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (view.managers.isEmpty()) tr { td { colSpan = "${view.shops.size + 2}"; +"No managers." } }
+                                tr {
+                                    td { b { +"On duty per shop" } }
+                                    td {}
+                                    for (shop in view.shops) {
+                                        val covering = view.managers.filter { shop.id in it.poolShopIds || shop.id in it.primaryShopIds }
+                                        val count = covering.count { onDuty[it.id] == true }
+                                        td {
+                                            style = "text-align:center;"
+                                            if (covering.isNotEmpty() && count == 0) {
+                                                span { style = "color:#b3261e;font-weight:600;"; +"0" }
+                                            } else {
+                                                +"$count"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    br()
+                    submitInput(classes = "btn primary") { value = "Save" }
+                }
+            }
+        }
+    }
+
     /**
      * Sets one manager on or off duty. A manager with no duty row counts as on duty, so this is
      * also how a never-seen manager is taken out of rotation. Routing reads duty per call, so no
@@ -4745,6 +4884,13 @@ class WebAdmin(
         call.respond(HttpStatusCode.OK, "Manager $managerId (${manager.name}) is now $state.")
     }
 
+    /**
+     * Adds or removes one manager in one shop's call pool, then reprovisions routing so the
+     * dialplan matches the database. Responds in plain text: the caller is a script or a form,
+     * not a page.
+     *
+     * While an owner is impersonated, both the shop and the manager must belong to that owner.
+     */
     private suspend fun changePool(call: ApplicationCall, add: Boolean) {
         val params = call.receiveParameters()
         val shopId = params["shopId"]?.toIntOrNull()
