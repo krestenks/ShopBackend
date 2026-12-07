@@ -808,12 +808,21 @@ class WebAdmin(
                 val username = params["username"] ?: ""
                 val password = params["password"] ?: ""
                 val phone = params["phone"]
-                val impOwnerId = call.impersonatedOwnerId()
-                if (impOwnerId != null) {
-                    db.addManagerForOwner(impOwnerId, name, username, password, phone)
-                } else {
-                    db.addManager(name, username, password, phone)
+                // A manager MUST have an owner: every owner-scoped query filters on
+                // `owner_id = ?`, which never matches NULL, so an ownerless manager is invisible
+                // to the owner pages and is dropped from a shop's call pool the next time that
+                // shop is saved there. Use the impersonated owner, or the sole owner when there
+                // is exactly one; never create an ownerless manager.
+                val ownerId = call.impersonatedOwnerId() ?: db.getAllOwners().singleOrNull()?.id
+                if (ownerId == null) {
+                    call.respond(
+                        HttpStatusCode.BadRequest,
+                        "Cannot add a manager without an owner - impersonate/select an owner first " +
+                            "(there is no single default owner to fall back to).",
+                    )
+                    return@post
                 }
+                db.addManagerForOwner(ownerId, name, username, password, phone)
                 // New manager needs an mgr{id} SIP identity + from-mgr{id} context.
                 asteriskAdmin?.let { adm -> runCatching { adm.provisioner.reprovisionRouting() } }
                 call.respondRedirect("/managers")
@@ -957,6 +966,14 @@ class WebAdmin(
                 }
                 call.respondRedirect("/managers")
             }
+
+            // ── Call-pool membership, one manager at a time ──────────────────
+            // Changing a pool through /shops/edit means re-posting the whole shop form, and
+            // setShopPool replaces the pool outright, so a caller that omits a field blanks it
+            // and a caller that omits a manager drops them. These two routes change exactly one
+            // membership and touch nothing else.
+            post("/managers/pool/add") { changePool(call, add = true) }
+            post("/managers/pool/remove") { changePool(call, add = false) }
 
             get("/managers/delete") {
                 val id = call.request.queryParameters["id"]?.toIntOrNull()
@@ -4680,5 +4697,50 @@ class WebAdmin(
             }
 
         }
+    }
+
+    /**
+     * Adds or removes one manager in one shop's call pool, then reprovisions routing so the
+     * dialplan matches the database. Responds in plain text: the caller is a script or a form,
+     * not a page.
+     *
+     * While an owner is impersonated, both the shop and the manager must belong to that owner.
+     */
+    private suspend fun changePool(call: ApplicationCall, add: Boolean) {
+        val params = call.receiveParameters()
+        val shopId = params["shopId"]?.toIntOrNull()
+        val managerId = params["managerId"]?.toIntOrNull()
+        if (shopId == null || managerId == null) {
+            call.respond(HttpStatusCode.BadRequest, "shopId and managerId are required and must be numeric.")
+            return
+        }
+        val shop = db.getShopById(shopId)
+        val manager = db.getManagerById(managerId)
+        if (shop == null) {
+            call.respond(HttpStatusCode.NotFound, "No shop with id $shopId.")
+            return
+        }
+        if (manager == null) {
+            call.respond(HttpStatusCode.NotFound, "No manager with id $managerId.")
+            return
+        }
+        val impOwnerId = call.impersonatedOwnerId()
+        if (impOwnerId != null &&
+            !(db.isShopOwnedBy(shopId, impOwnerId) && db.isManagerOwnedBy(managerId, impOwnerId))
+        ) {
+            call.respond(HttpStatusCode.Forbidden, "Shop $shopId or manager $managerId belongs to another owner.")
+            return
+        }
+
+        if (add) db.addManagerToShopPool(shopId, managerId) else db.removeManagerFromShopPool(shopId, managerId)
+        asteriskAdmin?.let { adm -> runCatching { adm.provisioner.reprovisionRouting() } }
+
+        val pool = db.getShopPoolManagerIds(shopId).sorted().joinToString(",")
+        val verb = if (add) "added to" else "removed from"
+        call.respond(
+            HttpStatusCode.OK,
+            "Manager $managerId (${manager.name}) $verb the pool of shop $shopId (${shop.name}). " +
+                "Pool is now: [$pool]",
+        )
     }
 }

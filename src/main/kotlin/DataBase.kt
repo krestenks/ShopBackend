@@ -3666,23 +3666,6 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         return result
     }
 
-    fun addManager(name: String, username: String, password: String, phone: String?) {
-        val stmt = connection.prepareStatement("""
-        INSERT INTO managers (name, username, password_hash, phone)
-        VALUES (?, ?, ?, ?)
-    """)
-        val hashedPassword = BCrypt.hashpw(password, BCrypt.gensalt())
-        stmt.setString(1, name)
-        stmt.setString(2, username)
-        stmt.setString(3, hashedPassword)
-        stmt.setString(4, phone)
-        stmt.executeUpdate()
-        stmt.close()
-        // Do NOT close the shared DB connection here.
-        // Closing it will break all subsequent requests (e.g. /managers) with
-        // java.sql.SQLException: database connection closed
-    }
-
     fun getManagerById(id: Int): Manager? {
         val stmt = connection.prepareStatement("SELECT id, name, phone, username FROM managers WHERE id = ?")
         stmt.setInt(1, id)
@@ -3755,18 +3738,6 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         return MessageDigest.getInstance("SHA-256")
             .digest(input.toByteArray())
             .joinToString("") { "%02x".format(it) }
-    }
-
-    fun addManager(manager: Manager): Int {
-        val sql = "INSERT INTO managers (name, username, password_hash, phone) VALUES (?, ?, ?, ?)"
-        connection.prepareStatement(sql).use { stmt ->
-            stmt.setString(1, manager.name)
-            stmt.setString(2, manager.username)
-            stmt.setString(3, manager.passwordHash)
-            stmt.setString(4, manager.phone)
-            stmt.executeUpdate()
-            return stmt.generatedKeys?.let { if (it.next()) it.getInt(1) else -1 } ?: -1
-        }
     }
 
     fun getManagers(): List<Manager> {
@@ -3944,6 +3915,51 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                 stmt.addBatch()
             }
             stmt.executeBatch()
+        }
+    }
+
+    /**
+     * Adds one manager to a shop's call pool. The row carries the shop's owner_id for tenant
+     * scoping. Adding a manager who is already in the pool changes nothing.
+     *
+     * This is the additive counterpart to [setShopPool], which replaces the whole pool: a caller
+     * that knows only the one manager it wants to add uses this and leaves the rest of the pool
+     * untouched.
+     */
+    fun addManagerToShopPool(shopId: Int, managerId: Int) {
+        val ownerId = getOwnerIdForShop(shopId)
+        connection.prepareStatement(
+            "INSERT OR IGNORE INTO shop_manager (shop_id, manager_id, owner_id, created_at) VALUES (?, ?, ?, ?)"
+        ).use { stmt ->
+            stmt.setInt(1, shopId)
+            stmt.setInt(2, managerId)
+            if (ownerId != null) stmt.setInt(3, ownerId) else stmt.setNull(3, java.sql.Types.INTEGER)
+            stmt.setLong(4, System.currentTimeMillis())
+            stmt.executeUpdate()
+        }
+    }
+
+    /**
+     * Removes one manager from a shop's call pool. Removing a manager who is not in the pool
+     * changes nothing. The shop's primary manager (shops.manager_id) is a separate field and is
+     * not affected.
+     */
+    fun removeManagerFromShopPool(shopId: Int, managerId: Int) {
+        connection.prepareStatement(
+            "DELETE FROM shop_manager WHERE shop_id = ? AND manager_id = ?"
+        ).use { stmt ->
+            stmt.setInt(1, shopId)
+            stmt.setInt(2, managerId)
+            stmt.executeUpdate()
+        }
+    }
+
+    /** Sets a manager's owner. Repairs rows written before owner scoping was enforced. */
+    fun setManagerOwner(managerId: Int, ownerId: Int) {
+        connection.prepareStatement("UPDATE managers SET owner_id = ? WHERE id = ?").use { stmt ->
+            stmt.setInt(1, ownerId)
+            stmt.setInt(2, managerId)
+            stmt.executeUpdate()
         }
     }
 
@@ -4668,16 +4684,6 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         stmt.close()
     }
 
-
-    // Link manager <-> shop
-    fun assignManagerToShop(managerId: Int, shopId: Int) {
-        val sql = "INSERT OR IGNORE INTO manager_shop (manager_id, shop_id) VALUES (?, ?)"
-        connection.prepareStatement(sql).use { stmt ->
-            stmt.setInt(1, managerId)
-            stmt.setInt(2, shopId)
-            stmt.executeUpdate()
-        }
-    }
 
     // Link employee <-> shop
     fun assignEmployeeToShop(employeeId: Int, shopId: Int, exclusive: Boolean = false) {
