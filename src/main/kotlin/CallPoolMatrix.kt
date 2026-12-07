@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 data class CallPoolChange(val managerId: Int, val shopId: Int? = null, val value: Boolean)
 
 @Serializable
-data class CallPoolShop(val id: Int, val name: String, val hasLine: Boolean)
+data class CallPoolShop(val id: Int, val name: String, val hasLine: Boolean, val ownerId: Int? = null)
 
 @Serializable
 data class CallPoolManager(
@@ -16,7 +16,11 @@ data class CallPoolManager(
     val poolShopIds: List<Int>,
     /** Shops where this manager is the primary manager (set on the shop edit page). */
     val primaryShopIds: List<Int>,
-)
+    val ownerId: Int? = null,
+) {
+    /** A pool cell can be set only when the manager and the shop have the same, known owner. */
+    fun canJoin(shop: CallPoolShop): Boolean = ownerId != null && ownerId == shop.ownerId
+}
 
 @Serializable
 data class CallPoolMatrixView(val shops: List<CallPoolShop>, val managers: List<CallPoolManager>)
@@ -45,7 +49,7 @@ class CallPoolMatrix(private val db: DataBase) {
             .getOrDefault(emptySet())
         val poolByShop = shops.associate { it.id to db.getShopPoolManagerIds(it.id).toSet() }
         return CallPoolMatrixView(
-            shops = shops.map { CallPoolShop(it.id, it.name, it.id in lineShopIds) },
+            shops = shops.map { CallPoolShop(it.id, it.name, it.id in lineShopIds, db.getOwnerIdForShop(it.id)) },
             managers = managers.map { m ->
                 CallPoolManager(
                     id = m.id,
@@ -53,6 +57,7 @@ class CallPoolMatrix(private val db: DataBase) {
                     onDuty = db.isManagerOnDuty(m.id),
                     poolShopIds = shops.filter { m.id in poolByShop[it.id].orEmpty() }.map { it.id },
                     primaryShopIds = shops.filter { it.managerId == m.id }.map { it.id },
+                    ownerId = db.getOwnerIdForManager(m.id),
                 )
             },
         )
@@ -81,6 +86,10 @@ class CallPoolMatrix(private val db: DataBase) {
                 val shop = shops[c.shopId] ?: throw RefusedException("Shop ${c.shopId} is not one of this owner's shops.")
                 if (c.shopId in m.primaryShopIds) {
                     throw RefusedException("${m.name} is the primary manager of ${shop.name}; change that on the shop page.")
+                }
+                // Removing is allowed, so a cross-owner membership that already exists can be cleared.
+                if (c.value && !m.canJoin(shop)) {
+                    throw RefusedException("${m.name} and ${shop.name} belong to different owners.")
                 }
                 if ((c.shopId in m.poolShopIds) == c.value) continue
                 effective += c

@@ -4775,6 +4775,7 @@ class WebAdmin(
                 p("hint") {
                     +"A ticked shop cell puts the manager in that shop's call pool. Only managers on duty are rung. "
                     +"A cell marked \"primary\" is the shop's primary manager; change it on the shop page. "
+                    +"A cell marked \"other owner\" pairs a manager and a shop of different owners and cannot be ticked. "
                     +"Only the cells you change are saved."
                 }
                 form(action = "/managers/matrix", method = FormMethod.post) {
@@ -4813,6 +4814,9 @@ class WebAdmin(
                                                 if (shop.id in m.primaryShopIds) {
                                                     checkBoxInput { checked = true; disabled = true }
                                                     div { style = "color:#5f6368;font-size:11px;"; +"primary" }
+                                                } else if (!m.canJoin(shop) && shop.id !in m.poolShopIds) {
+                                                    checkBoxInput { disabled = true }
+                                                    div { style = "color:#5f6368;font-size:11px;"; +"other owner" }
                                                 } else {
                                                     val key = matrixCellKey(m.id, shop.id)
                                                     val inPool = shop.id in m.poolShopIds

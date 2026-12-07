@@ -121,6 +121,39 @@ class CallPoolMatrixTest {
     }
 
     @Test
+    fun `without an owner filter, a manager cannot join another owner's shop`() {
+        val f = Fixture()
+        assertThrows(CallPoolMatrix.RefusedException::class.java) {
+            f.matrix.apply(null, listOf(CallPoolChange(f.sky, f.otherShop, true)))
+        }
+        assertEquals(emptyList<Int>(), f.db.getShopPoolManagerIds(f.otherShop))
+    }
+
+    @Test
+    fun `without an owner filter, a manager can join their own owner's shop`() {
+        val f = Fixture()
+        f.matrix.apply(null, listOf(CallPoolChange(f.sky, f.shopA, true)))
+        assertEquals(listOf(f.sky), f.db.getShopPoolManagerIds(f.shopA))
+    }
+
+    @Test
+    fun `an existing cross-owner membership can be removed`() {
+        val f = Fixture()
+        f.db.addManagerToShopPool(f.otherShop, f.sky)
+        f.matrix.apply(null, listOf(CallPoolChange(f.sky, f.otherShop, false)))
+        assertEquals(emptyList<Int>(), f.db.getShopPoolManagerIds(f.otherShop))
+    }
+
+    @Test
+    fun `the matrix marks a manager-shop pair of different owners`() {
+        val f = Fixture()
+        val view = f.matrix.load(null)
+        val sky = view.managers.single { it.id == f.sky }
+        assertTrue(sky.canJoin(view.shops.single { it.id == f.shopA }))
+        assertFalse(sky.canJoin(view.shops.single { it.id == f.otherShop }))
+    }
+
+    @Test
     fun `one refused change means none of the list is applied`() {
         val f = Fixture()
         assertThrows(CallPoolMatrix.RefusedException::class.java) {
