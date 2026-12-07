@@ -47,7 +47,12 @@ data class TranslationConfig(
      * for non-Ollama backends (LM Studio, llama.cpp), which have no `/api/chat`.
      */
     val ollamaThinkOff: Boolean = true,
+    /** The prompt format the model is trained on. */
+    val promptStyle: PromptStyle = PromptStyle.INSTRUCTION,
 )
+
+/** INSTRUCTION is for general chat models, HY_MT for Tencent's Hy-MT translation models. */
+enum class PromptStyle { INSTRUCTION, HY_MT }
 
 /**
  * Translates inbound SMS text using a self-hosted, OpenAI-compatible LLM on the tailnet.
@@ -132,6 +137,13 @@ class TranslationService(private val config: TranslationConfig) {
     /** One translation hop. Instruction + fenced text in a single user turn (see class note). */
     private suspend fun translateOnce(text: String, targetCode: String, reinforced: Boolean, temperature: Double): String? {
         val language = languageName(targetCode)
+        if (config.promptStyle == PromptStyle.HY_MT) {
+            return chat(
+                "Translate the following text into $language. Note that you should only output " +
+                    "the translated result without any additional explanation:\n\n$text",
+                temperature,
+            )
+        }
         val instruction = buildString {
             append("You are a translation engine. Translate the message between the <<< >>> markers into $language. ")
             append("Preserve names, numbers, dates, times and phone numbers exactly. ")

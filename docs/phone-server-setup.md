@@ -135,6 +135,22 @@ Restart=always
 WantedBy=multi-user.target
 ```
 
+## 6b. SMS translation model
+
+`llama-server` runs Hy-MT2-1.8B on `127.0.0.1:18089` as the service
+[translate-llm](../deploy/translate-llm.service), on two cores at idle CPU priority.
+The binaries (llama.cpp b13050, ubuntu-x64) are in `/home/phone/translate/llama`, and the model
+(`Hy-MT2-1.8B-Q4_K_M.gguf`, from `tencent/Hy-MT2-1.8B-GGUF`) is in `/home/phone/translate`.
+
+`backend.env`:
+
+```
+TRANSLATE_LLM_URL=http://127.0.0.1:18089/v1
+TRANSLATE_LLM_MODEL=hy-mt2
+TRANSLATE_PROMPT_STYLE=hy_mt
+TRANSLATE_OLLAMA_THINK_OFF=false
+```
+
 ## 7. Stable modem naming (per shop)
 
 ttyUSB numbers move on replug — pin the AT port (USB interface if02) per modem

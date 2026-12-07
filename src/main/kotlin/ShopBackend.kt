@@ -241,6 +241,9 @@ object ShopBackend {
         val translationService: telephony.TranslationService? = if (!translateUrl.isNullOrBlank()) {
             val translationConfig = telephony.TranslationConfig(
                 url = translateUrl,
+                // TRANSLATE_PROMPT_STYLE=hy_mt for Hy-MT models; any other value is the instruction prompt.
+                promptStyle = if (System.getenv("TRANSLATE_PROMPT_STYLE")?.trim().equals("hy_mt", ignoreCase = true))
+                    telephony.PromptStyle.HY_MT else telephony.PromptStyle.INSTRUCTION,
                 model = System.getenv("TRANSLATE_LLM_MODEL")?.trim()?.takeIf { it.isNotBlank() } ?: "gemma2:9b",
                 // Ollama native /api/chat with think:false (skips the reasoning pass). Set
                 // TRANSLATE_OLLAMA_THINK_OFF=false for non-Ollama backends (LM Studio, llama.cpp).

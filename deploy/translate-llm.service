@@ -1,0 +1,25 @@
+[Unit]
+Description=Local translation model for inbound SMS (llama.cpp, Hy-MT2)
+After=network.target
+
+[Service]
+User=phone
+Environment=LD_LIBRARY_PATH=/home/phone/translate/llama
+ExecStart=/home/phone/translate/llama/llama-server -m /home/phone/translate/Hy-MT2-1.8B-Q4_K_M.gguf --host 127.0.0.1 --port 18089 -t 2 -c 2048 -np 1 --jinja
+Restart=on-failure
+RestartSec=30
+
+# Two cores, run only when no other process needs them.
+AllowedCPUs=0 2
+CPUSchedulingPolicy=idle
+MemoryMax=3G
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
