@@ -5,7 +5,7 @@ After=network.target
 [Service]
 User=phone
 Environment=LD_LIBRARY_PATH=/home/phone/translate/llama
-ExecStart=/home/phone/translate/llama/llama-server -m /home/phone/translate/EuroMoE-2.6B-A0.6B-Instruct-2512.Q4_K_M.gguf --host 127.0.0.1 --port 18090 -t 2 -c 2048 -np 1 --jinja
+ExecStart=/home/phone/translate/llama/llama-server -m /home/phone/translate/EuroMoE-danish.Q4_K_M.gguf --host 127.0.0.1 --port 18090 -t 2 -c 2048 -np 1 --jinja
 Restart=on-failure
 RestartSec=30
 
