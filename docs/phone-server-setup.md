@@ -154,7 +154,7 @@ TRANSLATE_DANISH_URL=http://127.0.0.1:18090/v1
 
 A second service, [translate-da](../deploy/translate-da.service), runs EuroMoE-2.6B on
 `127.0.0.1:18090` for the Danish-to-English step
-(`EuroMoE-danish.Q4_K_M.gguf`). The model is `utter-project/EuroMoE-2.6B-A0.6B-Instruct-2512` with a
+(`EuroMoE-danish3.Q4_K_M.gguf`). The model is `utter-project/EuroMoE-2.6B-A0.6B-Instruct-2512` with a
 LoRA adapter trained on the shops' Danish messages, converted with llama.cpp b13050 and compressed to
 Q4_K_M. The untrained model is `EuroMoE-2.6B-A0.6B-Instruct-2512.Q4_K_M.gguf`, from
 `mradermacher/EuroMoE-2.6B-A0.6B-Instruct-2512-GGUF`. A message goes to it when it has two or more
