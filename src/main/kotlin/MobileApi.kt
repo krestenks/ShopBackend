@@ -384,6 +384,10 @@ class MobileApi(
         return managerId to ownerId
     }
 
+    /** The shops a manager's pool matrix is limited to; null for an owner manager, who sees every shop. */
+    private fun poolMatrixShopLimit(managerId: Int): Set<Int>? =
+        if (db.getManagerIsOwnerManager(managerId)) null else db.getVisibleShopIdsForManager(managerId)
+
     fun setupRoutes(routing: Route) {
         routing {
 
@@ -485,6 +489,11 @@ class MobileApi(
                     if (!isAuthorizedForShop(loginInfo, shopId, db)) {
                         call.respond(HttpStatusCode.Forbidden, "Not authorized for this shop")
                         return@get
+                    }
+                    // The shop line goes to the shop's assigned managers only, also for an owner
+                    // manager; 404 is the app's "no softphone for this shop".
+                    if (loginInfo.role == "manager" && !db.isManagerOfShop(loginInfo.managerId!!, shopId)) {
+                        return@get call.respond(HttpStatusCode.NotFound, "Not an assigned manager of this shop")
                     }
                     val admin = asteriskAdmin
                         ?: return@get call.respond(HttpStatusCode.NotFound, "Self-hosted telephony not enabled")
@@ -656,7 +665,7 @@ class MobileApi(
                     if (loginInfo.role != "manager" || loginInfo.managerId == null) {
                         return@get call.respond(BalanceAlertsResponse(emptyList()))
                     }
-                    val alerts = db.getShopsForManager(loginInfo.managerId).mapNotNull { shop ->
+                    val alerts = db.getVisibleShopsForManager(loginInfo.managerId).mapNotNull { shop ->
                         val cfg = runCatching { db.getShopTelephonyConfig(shop.id) }.getOrNull()
                             ?: return@mapNotNull null
                         if (!cfg.carrier.equals(telephony.LebaraTopup.CARRIER, ignoreCase = true)) return@mapNotNull null
@@ -783,7 +792,7 @@ class MobileApi(
                     }
 
                     // A customer of another owner answers like a missing one.
-                    if (!customerBelongsToOwner(customerId, loginInfo, db)) {
+                    if (!customerVisibleTo(customerId, loginInfo, db)) {
                         return@get call.respond(HttpStatusCode.NotFound, "Customer not found")
                     }
                     val customer = db.getCustomerById(customerId)
@@ -884,7 +893,7 @@ class MobileApi(
                         return@patch call.respond(HttpStatusCode.BadRequest, "name is required")
                     }
 
-                    if (!customerBelongsToOwner(customerId, loginInfo, db)) {
+                    if (!customerVisibleTo(customerId, loginInfo, db)) {
                         return@patch call.respond(HttpStatusCode.NotFound, "Customer not found")
                     }
                     val existing = db.getCustomerById(customerId)
@@ -921,7 +930,7 @@ class MobileApi(
                     val body = runCatching { call.receive<UpdateCustomerRequest>() }.getOrNull()
                         ?: return@put call.respond(HttpStatusCode.BadRequest, "Invalid request body")
 
-                    if (!customerBelongsToOwner(customerId, loginInfo, db)) {
+                    if (!customerVisibleTo(customerId, loginInfo, db)) {
                         return@put call.respond(HttpStatusCode.NotFound, "Customer not found")
                     }
                     db.getCustomerById(customerId)
@@ -1077,7 +1086,7 @@ class MobileApi(
                         return@get call.respond(HttpStatusCode.Forbidden, "Managers only")
                     }
 
-                    val shops = db.getShopsForManager(loginInfo.managerId)
+                    val shops = db.getVisibleShopsForManager(loginInfo.managerId)
                     val out = shops.map { shop ->
                         val phone = buildPhoneStatus(shop.id)
                         val employees = db.getEmployeesForShop(shop.id)
@@ -1137,7 +1146,13 @@ class MobileApi(
                         return@get call.respond(HttpStatusCode.Forbidden, "Managers only")
                     }
                     val ownerId = loginInfo.ownerId.takeIf { it != 0 } ?: db.getOwnerIdForManager(loginInfo.managerId)
-                    val managers = if (ownerId != null) db.getManagersByOwner(ownerId) else db.getAllManagers()
+                    val allManagers = if (ownerId != null) db.getManagersByOwner(ownerId) else db.getAllManagers()
+                    // A manager who is not an owner manager sees the colleagues of their own shops.
+                    val managers = if (db.getManagerIsOwnerManager(loginInfo.managerId)) allManagers else {
+                        val colleagues = db.getVisibleShopIdsForManager(loginInfo.managerId)
+                            .flatMap { db.getManagerIdsForShop(it) }.toSet() + loginInfo.managerId
+                        allManagers.filter { it.id in colleagues }
+                    }
                     val members = managers
                         .map { m -> DutyMember(m.id, m.name, db.isManagerOnDuty(m.id), isSelf = m.id == loginInfo.managerId) }
                         .sortedWith(compareByDescending<DutyMember> { it.onDuty }.thenBy { it.name.lowercase() })
@@ -1151,8 +1166,8 @@ class MobileApi(
 
                 /** GET /api/mobile/pools → [CallPoolMatrixView] */
                 get("/api/mobile/pools") {
-                    val (_, ownerId) = authorizePoolManager() ?: return@get
-                    call.respond(callPoolMatrix.load(ownerId))
+                    val (managerId, ownerId) = authorizePoolManager() ?: return@get
+                    call.respond(callPoolMatrix.load(ownerId, poolMatrixShopLimit(managerId)))
                 }
 
                 /** POST /api/mobile/pools  body [CallPoolChangeRequest] → [CallPoolChangeResult] */
@@ -1161,7 +1176,7 @@ class MobileApi(
                     val body = runCatching { call.receive<CallPoolChangeRequest>() }.getOrNull()
                         ?: return@post call.respond(HttpStatusCode.BadRequest, "Invalid request body")
                     val applied = try {
-                        callPoolMatrix.apply(ownerId, body.changes)
+                        callPoolMatrix.apply(ownerId, body.changes, poolMatrixShopLimit(managerId))
                     } catch (e: CallPoolMatrix.RefusedException) {
                         return@post call.respond(HttpStatusCode.BadRequest, e.message ?: "Refused")
                     }
@@ -1169,7 +1184,7 @@ class MobileApi(
                         asteriskAdmin?.let { adm -> runCatching { adm.provisioner.reprovisionRouting() } }
                     }
                     applied.lines.forEach { println("[Pools] by=mgr$managerId $it") }
-                    call.respond(CallPoolChangeResult(applied.lines, callPoolMatrix.load(ownerId)))
+                    call.respond(CallPoolChangeResult(applied.lines, callPoolMatrix.load(ownerId, poolMatrixShopLimit(managerId))))
                 }
 
                 // ─────────────────────────────────────────────────────────────
@@ -1551,7 +1566,7 @@ class MobileApi(
 
                     when {
                         loginInfo.role == "manager" && loginInfo.managerId != null -> {
-                            val shops = db.getShopsForManager(loginInfo.managerId)
+                            val shops = db.getVisibleShopsForManager(loginInfo.managerId)
                             call.respond(shops) // List<Shop>
                         }
 
@@ -2211,7 +2226,7 @@ private fun isAuthorizedForShop(loginInfo: LoginInfo, shopId: Int, db: DataBase)
     if (loginInfo.ownerId != 0 && !db.isShopOwnedBy(shopId, loginInfo.ownerId)) return false
     return when (loginInfo.role) {
         "shop"    -> loginInfo.shopId == shopId
-        "manager" -> loginInfo.managerId != null && db.isManagerOfShop(loginInfo.managerId, shopId)
+        "manager" -> loginInfo.managerId != null && db.canManagerSeeShop(loginInfo.managerId, shopId)
         else      -> false
     }
 }

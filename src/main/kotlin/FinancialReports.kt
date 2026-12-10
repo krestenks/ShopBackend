@@ -616,7 +616,7 @@ fun Route.mobileFinancialReportRoutes(db: DataBase) {
     fun resolveManagerShops(call: ApplicationCall): List<Shop>? {
         val token = call.request.queryParameters["token"]
         val (userId, role) = validateMobileToken(token) ?: return null
-        return if (role == "manager") db.getShopsForManager(userId) else null
+        return if (role == "manager") db.getVisibleShopsForManager(userId) else null
     }
 
     fun resolveReportMobile(call: ApplicationCall): Pair<FinancialReport, Period>? {

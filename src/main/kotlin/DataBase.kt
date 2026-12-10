@@ -1085,6 +1085,8 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             "ALTER TABLE managers ADD COLUMN web_admin_access INTEGER NOT NULL DEFAULT 0",
             // Per-manager permission: edit duty and call pools from the app. Default off.
             "ALTER TABLE managers ADD COLUMN can_manage_pools INTEGER NOT NULL DEFAULT 0",
+            // Owner manager: sees and configures every shop of the owner in the app. Default off.
+            "ALTER TABLE managers ADD COLUMN owner_manager INTEGER NOT NULL DEFAULT 0",
             // ── Customer retention: durable activity stamp + two-stage deletion ──
             // Activity used to be inferred from sms_message/voice_call rows, but those are deleted
             // by communication retention FIRST, so a customer looked inactive as soon as their
@@ -3476,6 +3478,19 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         }
     }
 
+    /** Ids of the employees assigned to any of [shopIds]. */
+    fun getEmployeeIdsForShops(shopIds: Collection<Int>): Set<Int> {
+        if (shopIds.isEmpty()) return emptySet()
+        val marks = shopIds.joinToString(",") { "?" }
+        connection.prepareStatement("SELECT DISTINCT employee_id FROM employee_shop WHERE shop_id IN ($marks)").use { stmt ->
+            shopIds.forEachIndexed { i, id -> stmt.setInt(i + 1, id) }
+            val rs = stmt.executeQuery()
+            val out = HashSet<Int>()
+            while (rs.next()) out.add(rs.getInt(1))
+            return out
+        }
+    }
+
     fun getEmployeesForShop(shopId: Int): List<Employee> {
         val employees = mutableListOf<Employee>()
         val stmt = connection.prepareStatement(
@@ -3750,6 +3765,71 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             stmt.setInt(1, if (allowed) 1 else 0)
             stmt.setInt(2, id)
             stmt.executeUpdate()
+        }
+    }
+
+    /** Whether this manager is an owner manager: sees and configures every shop of the owner. Default off. */
+    fun getManagerIsOwnerManager(id: Int): Boolean {
+        connection.prepareStatement("SELECT owner_manager FROM managers WHERE id = ?").use { stmt ->
+            stmt.setInt(1, id)
+            val rs = stmt.executeQuery()
+            return rs.next() && rs.getInt(1) != 0
+        }
+    }
+
+    fun setManagerIsOwnerManager(id: Int, ownerManager: Boolean) {
+        connection.prepareStatement("UPDATE managers SET owner_manager = ? WHERE id = ?").use { stmt ->
+            stmt.setInt(1, if (ownerManager) 1 else 0)
+            stmt.setInt(2, id)
+            stmt.executeUpdate()
+        }
+    }
+
+    /**
+     * The shops a manager sees in the app: every shop of the owner for an owner manager,
+     * otherwise the shops where the manager is primary manager or in the call pool.
+     */
+    fun getVisibleShopsForManager(managerId: Int): List<Shop> {
+        val ownerId = getOwnerIdForManager(managerId)
+        if (ownerId != null && getManagerIsOwnerManager(managerId)) return getShopsByOwner(ownerId)
+        return getShopsForManager(managerId)
+    }
+
+    fun getVisibleShopIdsForManager(managerId: Int): Set<Int> =
+        getVisibleShopsForManager(managerId).map { it.id }.toSet()
+
+    /** True when the shop is one of the manager's visible shops (see [getVisibleShopsForManager]). */
+    fun canManagerSeeShop(managerId: Int, shopId: Int): Boolean {
+        if (isManagerOfShop(managerId, shopId)) return true
+        val ownerId = getOwnerIdForManager(managerId) ?: return false
+        return getManagerIsOwnerManager(managerId) && isShopOwnedBy(shopId, ownerId)
+    }
+
+    /**
+     * True when one of [shopIds] has had contact with the customer: an SMS, a call or a booking
+     * by customer id or by the customer's phone number.
+     */
+    fun customerHasContactWithShops(customerId: Int, shopIds: Collection<Int>): Boolean {
+        if (shopIds.isEmpty()) return false
+        val phone = getCustomerById(customerId)?.phone ?: ""
+        val marks = shopIds.joinToString(",") { "?" }
+        val sql = """
+            SELECT 1 FROM sms_message WHERE shop_id IN ($marks) AND (customer_id = ? OR counterparty_phone = ?)
+            UNION ALL
+            SELECT 1 FROM voice_call WHERE shop_id IN ($marks) AND (customer_id = ? OR from_phone = ? OR to_phone = ?)
+            UNION ALL
+            SELECT 1 FROM appointments WHERE shop_id IN ($marks) AND customer_id = ?
+            LIMIT 1
+        """.trimIndent()
+        connection.prepareStatement(sql).use { stmt ->
+            var i = 1
+            shopIds.forEach { stmt.setInt(i++, it) }
+            stmt.setInt(i++, customerId); stmt.setString(i++, phone)
+            shopIds.forEach { stmt.setInt(i++, it) }
+            stmt.setInt(i++, customerId); stmt.setString(i++, phone); stmt.setString(i++, phone)
+            shopIds.forEach { stmt.setInt(i++, it) }
+            stmt.setInt(i, customerId)
+            return stmt.executeQuery().next()
         }
     }
 
@@ -7451,8 +7531,14 @@ class DataBase(dbFileName: String = "ShopManager.db") {
      * to older entries; [shopId] limits the list to one shop. Returns null when the customer is
      * not the owner's, or [shopId] is not one of the owner's shops.
      */
-    fun getCustomerTimeline(customerId: Int, ownerId: Int, shopId: Int?, before: Long?, limit: Int): TimelineResponse? {
+    /** [allowedShopIds] limits the entries to those shops; null means every shop of the owner. */
+    fun getCustomerTimeline(
+        customerId: Int, ownerId: Int, shopId: Int?, before: Long?, limit: Int,
+        allowedShopIds: Collection<Int>? = null,
+    ): TimelineResponse? {
         if (getOwnerIdForCustomer(customerId) != ownerId) return null
+        if (allowedShopIds != null && allowedShopIds.isEmpty()) return TimelineResponse(emptyList(), nextBefore = null)
+        val allowedSql = allowedShopIds?.joinToString(",", prefix = "AND s.id IN (", postfix = ") ") { "?" } ?: ""
         if (shopId != null && !isShopOwnedBy(shopId, ownerId)) return null
         val phone = getCustomerById(customerId)?.phone ?: return null
         val capped = limit.coerceIn(1, 200)
@@ -7462,6 +7548,7 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             append("SELECT m.id, m.shop_id, ${shopDisplayNameSql("s").replace('\n', ' ')} AS shop_name, m.created_at, m.direction, m.body, m.status ")
             append("FROM sms_message m JOIN shops s ON s.id = m.shop_id ")
             append("WHERE s.owner_id = ? AND (m.customer_id = ? OR m.counterparty_phone = ?) ")
+            append(allowedSql)
             if (shopId != null) append("AND m.shop_id = ? ")
             if (before != null) append("AND m.created_at < ? ")
             append("ORDER BY m.created_at DESC, m.id DESC LIMIT ?")
@@ -7469,6 +7556,7 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         connection.prepareStatement(smsSql).use { stmt ->
             var i = 1
             stmt.setInt(i++, ownerId); stmt.setInt(i++, customerId); stmt.setString(i++, phone)
+            allowedShopIds?.forEach { stmt.setInt(i++, it) }
             if (shopId != null) stmt.setInt(i++, shopId)
             if (before != null) stmt.setLong(i++, before)
             stmt.setInt(i, capped + 1)
@@ -7487,6 +7575,7 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             append("SELECT v.id, v.shop_id, ${shopDisplayNameSql("s").replace('\n', ' ')} AS shop_name, v.started_at, v.ended_at, v.from_phone, v.outcome ")
             append("FROM voice_call v JOIN shops s ON s.id = v.shop_id ")
             append("WHERE s.owner_id = ? AND (v.customer_id = ? OR v.from_phone = ? OR v.to_phone = ?) ")
+            append(allowedSql)
             if (shopId != null) append("AND v.shop_id = ? ")
             if (before != null) append("AND v.started_at < ? ")
             append("ORDER BY v.started_at DESC, v.id DESC LIMIT ?")
@@ -7494,6 +7583,7 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         connection.prepareStatement(callSql).use { stmt ->
             var i = 1
             stmt.setInt(i++, ownerId); stmt.setInt(i++, customerId); stmt.setString(i++, phone); stmt.setString(i++, phone)
+            allowedShopIds?.forEach { stmt.setInt(i++, it) }
             if (shopId != null) stmt.setInt(i++, shopId)
             if (before != null) stmt.setLong(i++, before)
             stmt.setInt(i, capped + 1)

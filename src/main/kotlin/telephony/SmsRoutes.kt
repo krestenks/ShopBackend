@@ -458,7 +458,7 @@ fun persistInboundSms(
 
 private fun isAuthorisedForShop(db: DataBase, refType: String, refId: Int, shopId: Int): Boolean {
     return when (refType) {
-        "manager" -> db.isManagerOfShop(managerId = refId, shopId = shopId)
+        "manager" -> db.canManagerSeeShop(managerId = refId, shopId = shopId)
         "shop"    -> refId == shopId
         else      -> false
     }
@@ -468,7 +468,7 @@ private fun isAuthorisedForShop(db: DataBase, refType: String, refId: Int, shopI
 
 private fun getShopIdsForPrincipal(db: DataBase, refType: String, refId: Int): List<Int> {
     return when (refType) {
-        "manager" -> db.getShopsForManager(refId).map { it.id }
+        "manager" -> db.getVisibleShopsForManager(refId).map { it.id }
         "shop"    -> listOf(refId)
         else      -> emptyList()
     }

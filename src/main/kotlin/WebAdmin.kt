@@ -892,7 +892,13 @@ class WebAdmin(
                                     checkBoxInput { name = "can_manage_pools"; checked = db.getManagerCanManagePools(manager.id) }
                                     +" Can manage duty and call pools in the app"
                                 }
-                                p("hint") { +"Off by default. When on, this manager's app shows \"Call pools\", where they can set any manager's duty and call pools." }
+                                p("hint") { +"Off by default. When on, this manager's app shows \"Call pools\" for the shops this manager sees." }
+
+                                label {
+                                    checkBoxInput { name = "owner_manager"; checked = db.getManagerIsOwnerManager(manager.id) }
+                                    +" Owner manager: sees and configures every shop of the owner in the app"
+                                }
+                                p("hint") { +"Off by default. Without it a manager sees only the shops where they are primary manager or in the call pool, and the customers, therapists and messages of those shops." }
 
                                 br()
                                 submitInput(classes = "btn primary") { value = "Save changes" }
@@ -971,6 +977,7 @@ class WebAdmin(
                         db.updateManager(id, name, phone, username)
                         db.setManagerWebAdminAccess(id, params["web_admin_access"] == "on")
                         db.setManagerCanManagePools(id, params["can_manage_pools"] == "on")
+                        db.setManagerIsOwnerManager(id, params["owner_manager"] == "on")
                     }
                 }
                 call.respondRedirect("/managers")
@@ -4628,6 +4635,11 @@ class WebAdmin(
                                     +" Can manage duty and call pools in the app"
                                 }
                                 br()
+                                label {
+                                    checkBoxInput { name = "owner_manager"; checked = db.getManagerIsOwnerManager(id) }
+                                    +" Owner manager: sees and configures every shop of the owner in the app"
+                                }
+                                br()
                                 submitInput(classes = "btn primary") { value = "Save" }
                             }
                             hr()
@@ -4711,6 +4723,7 @@ class WebAdmin(
                 if (name.isNotBlank() && username.isNotBlank()) db.updateManager(id, name, phone, username)
                 db.setManagerWebAdminAccess(id, params["web_admin_access"] == "on")
                 db.setManagerCanManagePools(id, params["can_manage_pools"] == "on")
+                db.setManagerIsOwnerManager(id, params["owner_manager"] == "on")
                 call.respondRedirect("/owner/managers")
             }
 

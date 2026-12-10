@@ -40,10 +40,17 @@ class CallPoolMatrix(private val db: DataBase) {
     /** Thrown when a change is refused; the message is shown to the user. */
     class RefusedException(message: String) : Exception(message)
 
-    /** The matrix for [ownerId], or for all owners when [ownerId] is null. */
-    fun load(ownerId: Int?): CallPoolMatrixView {
-        val shops = (if (ownerId != null) db.getShopsByOwner(ownerId) else db.getAllShops()).sortedBy { it.id }
+    /**
+     * The matrix for [ownerId], or for all owners when [ownerId] is null. [shopLimit] limits it to
+     * those shops and to the managers who are primary or in the pool of one of them; null means no limit.
+     */
+    fun load(ownerId: Int?, shopLimit: Set<Int>? = null): CallPoolMatrixView {
+        val shops = (if (ownerId != null) db.getShopsByOwner(ownerId) else db.getAllShops())
+            .filter { shopLimit == null || it.id in shopLimit }
+            .sortedBy { it.id }
+        val shopManagerIds = shopLimit?.let { shops.flatMap { s -> db.getManagerIdsForShop(s.id) }.toSet() }
         val managers = (if (ownerId != null) db.getManagersByOwner(ownerId) else db.getAllManagers())
+            .filter { shopManagerIds == null || it.id in shopManagerIds }
             .sortedBy { it.name.lowercase() }
         val lineShopIds = runCatching { db.getAllConfiguredShopTelephonyConfigs().map { it.shopId }.toSet() }
             .getOrDefault(emptySet())
@@ -68,8 +75,8 @@ class CallPoolMatrix(private val db: DataBase) {
      * line per applied change. Refuses a manager or shop outside [ownerId] (null = any owner)
      * and a pool change on a shop where the manager is the primary manager.
      */
-    fun apply(ownerId: Int?, changes: List<CallPoolChange>): Applied {
-        val current = load(ownerId)
+    fun apply(ownerId: Int?, changes: List<CallPoolChange>, shopLimit: Set<Int>? = null): Applied {
+        val current = load(ownerId, shopLimit)
         val managers = current.managers.associateBy { it.id }
         val shops = current.shops.associateBy { it.id }
 

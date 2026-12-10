@@ -21,10 +21,49 @@ internal fun parseAccountsMonth(text: String?): java.time.YearMonth? =
 internal fun parseAccountsDate(text: String?): java.time.LocalDate? =
     text?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
 
-/** True when the customer belongs to the user's owner. The user's owner must be known. */
-internal fun customerBelongsToOwner(customerId: Int, login: LoginInfo, db: DataBase): Boolean {
+/**
+ * The shops the user sees: the visible shops of a manager, the own shop of a shop login.
+ * Empty for any other role.
+ */
+internal fun visibleShopIds(login: LoginInfo, db: DataBase): Set<Int> = when {
+    login.role == "manager" && login.managerId != null -> db.getVisibleShopIdsForManager(login.managerId)
+    login.role == "shop" && login.shopId != null -> setOf(login.shopId)
+    else -> emptySet()
+}
+
+/** True when the user is a manager who sees every shop of the owner. */
+internal fun isOwnerManager(login: LoginInfo, db: DataBase): Boolean =
+    login.role == "manager" && login.managerId != null && db.getManagerIsOwnerManager(login.managerId)
+
+/**
+ * True when the user may see the customer. The customer belongs to the user's owner, and one of
+ * the user's shops has had contact with the customer, or no shop of the owner has. An owner
+ * manager sees every customer of the owner.
+ */
+internal fun customerVisibleTo(customerId: Int, login: LoginInfo, db: DataBase): Boolean {
     val ownerId = resolveOwnerId(login, db) ?: return false
-    return db.getOwnerIdForCustomer(customerId) == ownerId
+    if (db.getOwnerIdForCustomer(customerId) != ownerId) return false
+    if (isOwnerManager(login, db)) return true
+    if (db.customerHasContactWithShops(customerId, visibleShopIds(login, db))) return true
+    return !db.customerHasContactWithShops(customerId, db.getShopsByOwner(ownerId).map { it.id })
+}
+
+/** True when the therapist is one the user sees (see [visibleTherapists]). */
+internal fun therapistVisibleTo(id: Int, ownerId: Int, login: LoginInfo, db: DataBase): Boolean =
+    visibleTherapists(ownerId, login, db).any { it.id == id }
+
+/** True when the user is a manager who sees the shop, and the shop belongs to the user's owner. */
+internal fun managerSeesShop(shopId: Int, ownerId: Int, login: LoginInfo, db: DataBase): Boolean =
+    login.role == "manager" && login.managerId != null &&
+        db.isShopOwnedBy(shopId, ownerId) && db.canManagerSeeShop(login.managerId, shopId)
+
+/** The owner's therapists the user sees: those working in one of the user's shops. */
+internal fun visibleTherapists(ownerId: Int, login: LoginInfo, db: DataBase): List<TherapistDto> {
+    val all = db.getTherapistsForOwner(ownerId)
+    if (isOwnerManager(login, db)) return all
+    val shops = visibleShopIds(login, db)
+    val visibleIds = db.getEmployeeIdsForShops(shops)
+    return all.filter { it.id in visibleIds }
 }
 
 /**
@@ -39,7 +78,7 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         val login = authenticateManager() ?: return@get
         if (login.role != "manager") return@get call.respond(HttpStatusCode.Forbidden, "Managers only")
         val ownerId = resolveOwnerId(login, db) ?: return@get call.respond(HttpStatusCode.Forbidden, "No owner")
-        call.respond(db.getTherapistsForOwner(ownerId))
+        call.respond(visibleTherapists(ownerId, login, db))
     }
 
     get("/api/mobile/therapists/{id}") {
@@ -47,7 +86,8 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         if (login.role != "manager") return@get call.respond(HttpStatusCode.Forbidden, "Managers only")
         val ownerId = resolveOwnerId(login, db) ?: return@get call.respond(HttpStatusCode.Forbidden, "No owner")
         val id = call.parameters["id"]?.toIntOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest, "Missing id")
-        val t = db.getTherapistForOwner(id, ownerId) ?: return@get call.respond(HttpStatusCode.NotFound, "Therapist not found")
+        val t = visibleTherapists(ownerId, login, db).firstOrNull { it.id == id }
+            ?: return@get call.respond(HttpStatusCode.NotFound, "Therapist not found")
         call.respond(t)
     }
 
@@ -61,8 +101,11 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         if (body.name == null && body.shopId == null) {
             return@patch call.respond(HttpStatusCode.BadRequest, "Nothing to change")
         }
-        if (db.getTherapistForOwner(id, ownerId) == null) {
+        if (!therapistVisibleTo(id, ownerId, login, db)) {
             return@patch call.respond(HttpStatusCode.NotFound, "Therapist not found")
+        }
+        if (body.shopId != null && !managerSeesShop(body.shopId, ownerId, login, db)) {
+            return@patch call.respond(HttpStatusCode.NotFound, "Shop not found")
         }
 
         // Move first: a rename afterwards then sees the shop the therapist is in now.
@@ -92,7 +135,7 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         val id = call.parameters["id"]?.toIntOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest, "Missing id")
         val month = parseAccountsMonth(call.request.queryParameters["month"])
             ?: return@get call.respond(HttpStatusCode.BadRequest, "month must be yyyy-MM")
-        if (db.getTherapistForOwner(id, ownerId) == null) return@get call.respond(HttpStatusCode.NotFound, "Therapist not found")
+        if (!therapistVisibleTo(id, ownerId, login, db)) return@get call.respond(HttpStatusCode.NotFound, "Therapist not found")
         call.respond(db.getAccountsMonth(id, month))
     }
 
@@ -102,7 +145,7 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         val ownerId = resolveOwnerId(login, db) ?: return@get call.respond(HttpStatusCode.Forbidden, "No owner")
         val id = call.parameters["id"]?.toIntOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest, "Missing id")
         val date = parseAccountsDate(call.parameters["date"]) ?: return@get call.respond(HttpStatusCode.BadRequest, "date must be yyyy-MM-dd")
-        if (db.getTherapistForOwner(id, ownerId) == null) return@get call.respond(HttpStatusCode.NotFound, "Therapist not found")
+        if (!therapistVisibleTo(id, ownerId, login, db)) return@get call.respond(HttpStatusCode.NotFound, "Therapist not found")
         call.respond(db.getAccountsDay(id, date))
     }
 
@@ -114,7 +157,7 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         val date = parseAccountsDate(call.parameters["date"]) ?: return@put call.respond(HttpStatusCode.BadRequest, "date must be yyyy-MM-dd")
         val body = runCatching { call.receive<SaveAccountDayRequest>() }.getOrNull()
             ?: return@put call.respond(HttpStatusCode.BadRequest, "Invalid request body")
-        if (db.getTherapistForOwner(id, ownerId) == null) return@put call.respond(HttpStatusCode.NotFound, "Therapist not found")
+        if (!therapistVisibleTo(id, ownerId, login, db)) return@put call.respond(HttpStatusCode.NotFound, "Therapist not found")
         val saved = try {
             db.saveAccountsDay(id, date, body.jobs)
         } catch (e: IllegalArgumentException) {
@@ -131,7 +174,7 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         val id = call.parameters["id"]?.toIntOrNull() ?: return@put call.respond(HttpStatusCode.BadRequest, "Missing id")
         val body = runCatching { call.receive<SetSettledRequest>() }.getOrNull()
             ?: return@put call.respond(HttpStatusCode.BadRequest, "Invalid request body")
-        if (db.getTherapistForOwner(id, ownerId) == null) return@put call.respond(HttpStatusCode.NotFound, "Therapist not found")
+        if (!therapistVisibleTo(id, ownerId, login, db)) return@put call.respond(HttpStatusCode.NotFound, "Therapist not found")
         try {
             db.setAccountsSettled(id, body.days, body.settled)
         } catch (e: IllegalArgumentException) {
@@ -143,26 +186,26 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
 
     // ── Price list per therapist ──────────────────────────────────────────────
 
-    // Read by a manager of the shop's owner and by the shop's own login; only managers can edit.
+    // Read by a manager who sees the shop and by the shop's own login; only managers can edit.
     get("/api/mobile/shops/{id}/price-lists") {
         val login = authenticateManager() ?: return@get
         val shopId = call.parameters["id"]?.toIntOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest, "Missing id")
         val allowed = when (login.role) {
             "shop" -> login.shopId == shopId
-            "manager" -> resolveOwnerId(login, db)?.let { db.getShopDtoForOwner(shopId, it) != null } ?: false
+            "manager" -> resolveOwnerId(login, db)?.let { managerSeesShop(shopId, it, login, db) } ?: false
             else -> false
         }
         if (!allowed) return@get call.respond(HttpStatusCode.NotFound, "Shop not found")
         call.respond(ShopPriceListsDto(canEdit = login.role == "manager", therapists = db.getPriceListsForShop(shopId)))
     }
 
-    // Same access as the price lists: a manager of the shop's owner, or the shop's own login. Saving uses PATCH /api/mobile/shops/{id}.
+    // Same access as the price lists: a manager who sees the shop, or the shop's own login. Saving uses PATCH /api/mobile/shops/{id}.
     get("/api/mobile/shops/{id}/address") {
         val login = authenticateManager() ?: return@get
         val shopId = call.parameters["id"]?.toIntOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest, "Missing id")
         val allowed = when (login.role) {
             "shop" -> login.shopId == shopId
-            "manager" -> resolveOwnerId(login, db)?.let { db.getShopDtoForOwner(shopId, it) != null } ?: false
+            "manager" -> resolveOwnerId(login, db)?.let { managerSeesShop(shopId, it, login, db) } ?: false
             else -> false
         }
         if (!allowed) return@get call.respond(HttpStatusCode.NotFound, "Shop not found")
@@ -176,7 +219,7 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         val id = call.parameters["id"]?.toIntOrNull() ?: return@put call.respond(HttpStatusCode.BadRequest, "Missing id")
         val body = runCatching { call.receive<SavePriceListRequest>() }.getOrNull()
             ?: return@put call.respond(HttpStatusCode.BadRequest, "Invalid request body")
-        if (db.getTherapistForOwner(id, ownerId) == null) return@put call.respond(HttpStatusCode.NotFound, "Therapist not found")
+        if (!therapistVisibleTo(id, ownerId, login, db)) return@put call.respond(HttpStatusCode.NotFound, "Therapist not found")
         val saved = try {
             db.setTherapistPriceList(id, body.priceList)
         } catch (e: IllegalArgumentException) {
@@ -192,7 +235,8 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         val login = authenticateManager() ?: return@get
         if (login.role != "manager") return@get call.respond(HttpStatusCode.Forbidden, "Managers only")
         val ownerId = resolveOwnerId(login, db) ?: return@get call.respond(HttpStatusCode.Forbidden, "No owner")
-        call.respond(db.getShopDtosForOwner(ownerId))
+        val visible = visibleShopIds(login, db)
+        call.respond(db.getShopDtosForOwner(ownerId).filter { it.id in visible })
     }
 
     get("/api/mobile/shops/{id}") {
@@ -200,6 +244,7 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         if (login.role != "manager") return@get call.respond(HttpStatusCode.Forbidden, "Managers only")
         val ownerId = resolveOwnerId(login, db) ?: return@get call.respond(HttpStatusCode.Forbidden, "No owner")
         val id = call.parameters["id"]?.toIntOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest, "Missing id")
+        if (!managerSeesShop(id, ownerId, login, db)) return@get call.respond(HttpStatusCode.NotFound, "Shop not found")
         call.respond(db.getShopDtoForOwner(id, ownerId) ?: return@get call.respond(HttpStatusCode.NotFound, "Shop not found"))
     }
 
@@ -213,6 +258,7 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         if (body.name == null && body.address == null && body.directions == null) {
             return@patch call.respond(HttpStatusCode.BadRequest, "Nothing to change")
         }
+        if (!managerSeesShop(id, ownerId, login, db)) return@patch call.respond(HttpStatusCode.NotFound, "Shop not found")
         val updated = try {
             db.updateShopForOwner(id, ownerId, body)
         } catch (e: IllegalArgumentException) {
@@ -293,7 +339,12 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         }
         val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
         // A customer of another owner and an unknown id answer the same, so ids cannot be probed.
-        val timeline = db.getCustomerTimeline(customerId, ownerId, shopId, before, limit)
+        if (!customerVisibleTo(customerId, login, db)) return@get call.respond(HttpStatusCode.NotFound, "Customer not found")
+        if (shopId != null && !managerSeesShop(shopId, ownerId, login, db)) {
+            return@get call.respond(HttpStatusCode.NotFound, "Customer not found")
+        }
+        val shopIds = if (isOwnerManager(login, db)) null else visibleShopIds(login, db)
+        val timeline = db.getCustomerTimeline(customerId, ownerId, shopId, before, limit, shopIds)
             ?: return@get call.respond(HttpStatusCode.NotFound, "Customer not found")
         call.respond(timeline)
     }
