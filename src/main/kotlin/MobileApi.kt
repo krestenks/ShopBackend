@@ -1425,6 +1425,10 @@ class MobileApi(
                         call.respond(HttpStatusCode.BadRequest, "Missing or invalid shop_id")
                         return@get
                     }
+                    if (!isAuthorizedForShop(loginInfo, shopId, db)) {
+                        call.respond(HttpStatusCode.Forbidden, "Not authorized for this shop")
+                        return@get
+                    }
 
                     // Auto-complete any Ongoing appointments that have been running for >2 h
                     db.autoCompleteStaleOngoingAppointments()
@@ -1458,8 +1462,12 @@ class MobileApi(
                         customerId = 0
                     }
 
-                    if (loginInfo.role != "manager") {
+                    if (loginInfo.role != "manager" || !isAuthorizedForShop(loginInfo, shopId, db)) {
                         call.respond(HttpStatusCode.Forbidden, "Not authorized for this shop")
+                        return@post
+                    }
+                    if (customerId > 0 && !customerVisibleTo(customerId, loginInfo, db)) {
+                        call.respond(HttpStatusCode.NotFound, "Customer not found")
                         return@post
                     }
 
@@ -1625,7 +1633,11 @@ class MobileApi(
                         return@get
                     }
 
-                    // Both roles can look up services for an employee
+                    // Both roles can look up services for an employee of one of their shops.
+                    if (employeeId !in db.getEmployeeIdsForShops(visibleShopIds(loginInfo, db))) {
+                        call.respond(HttpStatusCode.NotFound, "Employee not found")
+                        return@get
+                    }
                     val services = db.getServicesForEmployee(employeeId)
                     call.respond(services)
                 }
@@ -1878,6 +1890,10 @@ class MobileApi(
                         return@post
                     }
 
+                    if (body.customerId != null && body.customerId > 0 && !customerVisibleTo(body.customerId, loginInfo, db)) {
+                        call.respond(HttpStatusCode.NotFound, "Customer not found")
+                        return@post
+                    }
                     // Resolve customer: explicit id > phone lookup/create > 0 (walk-in)
                     val customerId: Int = when {
                         body.customerId != null && body.customerId > 0 -> body.customerId
@@ -1996,6 +2012,10 @@ class MobileApi(
                     val zoneId = java.time.ZoneId.of("Europe/Copenhagen")
                     val dateTimeMillis = localDateTime.atZone(zoneId).toInstant().toEpochMilli()
 
+                    if (body.customerId != null && body.customerId > 0 && !customerVisibleTo(body.customerId, loginInfo, db)) {
+                        call.respond(HttpStatusCode.NotFound, "Customer not found")
+                        return@post
+                    }
                     // Resolve customer: explicit id > phone lookup/create > 0 (walk-in)
                     val customerId: Int = when {
                         body.customerId != null && body.customerId > 0 -> body.customerId
