@@ -3785,25 +3785,14 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         }
     }
 
-    /**
-     * The shops a manager sees in the app: every shop of the owner for an owner manager,
-     * otherwise the shops where the manager is primary manager or in the call pool.
-     */
-    fun getVisibleShopsForManager(managerId: Int): List<Shop> {
-        val ownerId = getOwnerIdForManager(managerId)
-        if (ownerId != null && getManagerIsOwnerManager(managerId)) return getShopsByOwner(ownerId)
-        return getShopsForManager(managerId)
-    }
+    /** The shops a manager sees in the app: those where the manager is primary manager or in the call pool. */
+    fun getVisibleShopsForManager(managerId: Int): List<Shop> = getShopsForManager(managerId)
 
     fun getVisibleShopIdsForManager(managerId: Int): Set<Int> =
         getVisibleShopsForManager(managerId).map { it.id }.toSet()
 
     /** True when the shop is one of the manager's visible shops (see [getVisibleShopsForManager]). */
-    fun canManagerSeeShop(managerId: Int, shopId: Int): Boolean {
-        if (isManagerOfShop(managerId, shopId)) return true
-        val ownerId = getOwnerIdForManager(managerId) ?: return false
-        return getManagerIsOwnerManager(managerId) && isShopOwnedBy(shopId, ownerId)
-    }
+    fun canManagerSeeShop(managerId: Int, shopId: Int): Boolean = isManagerOfShop(managerId, shopId)
 
     /**
      * True when one of [shopIds] has had contact with the customer: an SMS, a call or a booking

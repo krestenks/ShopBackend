@@ -475,6 +475,7 @@ class ManagerAppFeaturesTest {
         val aorManager = w.db.addManagerForOwner(1, "Aor manager", "aormgr", "pw-test-1", null)
         val ownerManager = w.db.addManagerForOwner(1, "Owner manager", "ownermgr", "pw-test-2", null)
         w.db.addManagerToShopPool(w.aor, aorManager)
+        w.db.addManagerToShopPool(w.aor, ownerManager)
         w.db.setManagerIsOwnerManager(ownerManager, true)
         return Visibility(w, aorManager, ownerManager)
     }
@@ -482,14 +483,14 @@ class ManagerAppFeaturesTest {
     private fun managerLogin(id: Int) = LoginInfo("manager", id, null, 1)
 
     @Test
-    fun `a manager sees only assigned shops, an owner manager every shop of the owner`() {
+    fun `a manager and an owner manager see only assigned shops`() {
         val v = visibilityWorld()
         val db = v.w.db
         assertEquals(setOf(v.w.aor), db.getVisibleShopIdsForManager(v.aorManager))
-        assertEquals(setOf(v.w.aor, v.w.duo), db.getVisibleShopIdsForManager(v.ownerManager))
+        assertEquals(setOf(v.w.aor), db.getVisibleShopIdsForManager(v.ownerManager))
         assertTrue(db.canManagerSeeShop(v.aorManager, v.w.aor))
         assertFalse(db.canManagerSeeShop(v.aorManager, v.w.duo))
-        assertTrue(db.canManagerSeeShop(v.ownerManager, v.w.duo))
+        assertFalse(db.canManagerSeeShop(v.ownerManager, v.w.duo))
         assertFalse(db.canManagerSeeShop(v.ownerManager, v.w.other), "never a shop of another owner")
     }
 
@@ -497,10 +498,7 @@ class ManagerAppFeaturesTest {
     fun `a manager sees only the therapists of assigned shops`() {
         val v = visibilityWorld()
         assertEquals(listOf(v.w.aorTherapist), visibleTherapists(1, managerLogin(v.aorManager), v.w.db).map { it.id })
-        assertEquals(
-            setOf(v.w.aorTherapist, v.w.duoOne, v.w.duoTwo),
-            visibleTherapists(1, managerLogin(v.ownerManager), v.w.db).map { it.id }.toSet(),
-        )
+        assertEquals(listOf(v.w.aorTherapist), visibleTherapists(1, managerLogin(v.ownerManager), v.w.db).map { it.id })
     }
 
     @Test
@@ -517,7 +515,7 @@ class ManagerAppFeaturesTest {
         assertFalse(customerVisibleTo(duoOnly, aor, db))
         assertTrue(customerVisibleTo(aorCaller, aor, db), "matched by the number of the call")
         assertTrue(customerVisibleTo(noContact, aor, db))
-        assertTrue(customerVisibleTo(duoOnly, managerLogin(v.ownerManager), db))
+        assertFalse(customerVisibleTo(duoOnly, managerLogin(v.ownerManager), db))
     }
 
     @Test
@@ -535,7 +533,7 @@ class ManagerAppFeaturesTest {
         val m = CallPoolMatrix(v.w.db)
         val limited = m.load(1, setOf(v.w.aor))
         assertEquals(listOf(v.w.aor), limited.shops.map { it.id })
-        assertEquals(listOf(v.aorManager), limited.managers.map { it.id })
+        assertEquals(setOf(v.aorManager, v.ownerManager), limited.managers.map { it.id }.toSet())
         assertThrows(CallPoolMatrix.RefusedException::class.java) {
             m.apply(1, listOf(CallPoolChange(v.aorManager, v.w.duo, true)), setOf(v.w.aor))
         }

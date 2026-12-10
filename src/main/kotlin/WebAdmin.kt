@@ -896,7 +896,7 @@ class WebAdmin(
 
                                 label {
                                     checkBoxInput { name = "owner_manager"; checked = db.getManagerIsOwnerManager(manager.id) }
-                                    +" Owner manager: sees and configures every shop of the owner in the app"
+                                    +" Owner manager: sees and changes the call pools of every shop of the owner in the app"
                                 }
                                 p("hint") { +"Off by default. Without it a manager sees only the shops where they are primary manager or in the call pool, and the customers, therapists and messages of those shops." }
 
@@ -4637,7 +4637,7 @@ class WebAdmin(
                                 br()
                                 label {
                                     checkBoxInput { name = "owner_manager"; checked = db.getManagerIsOwnerManager(id) }
-                                    +" Owner manager: sees and configures every shop of the owner in the app"
+                                    +" Owner manager: sees and changes the call pools of every shop of the owner in the app"
                                 }
                                 br()
                                 submitInput(classes = "btn primary") { value = "Save" }

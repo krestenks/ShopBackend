@@ -31,19 +31,13 @@ internal fun visibleShopIds(login: LoginInfo, db: DataBase): Set<Int> = when {
     else -> emptySet()
 }
 
-/** True when the user is a manager who sees every shop of the owner. */
-internal fun isOwnerManager(login: LoginInfo, db: DataBase): Boolean =
-    login.role == "manager" && login.managerId != null && db.getManagerIsOwnerManager(login.managerId)
-
 /**
  * True when the user may see the customer. The customer belongs to the user's owner, and one of
- * the user's shops has had contact with the customer, or no shop of the owner has. An owner
- * manager sees every customer of the owner.
+ * the user's shops has had contact with the customer, or no shop of the owner has.
  */
 internal fun customerVisibleTo(customerId: Int, login: LoginInfo, db: DataBase): Boolean {
     val ownerId = resolveOwnerId(login, db) ?: return false
     if (db.getOwnerIdForCustomer(customerId) != ownerId) return false
-    if (isOwnerManager(login, db)) return true
     if (db.customerHasContactWithShops(customerId, visibleShopIds(login, db))) return true
     return !db.customerHasContactWithShops(customerId, db.getShopsByOwner(ownerId).map { it.id })
 }
@@ -60,7 +54,6 @@ internal fun managerSeesShop(shopId: Int, ownerId: Int, login: LoginInfo, db: Da
 /** The owner's therapists the user sees: those working in one of the user's shops. */
 internal fun visibleTherapists(ownerId: Int, login: LoginInfo, db: DataBase): List<TherapistDto> {
     val all = db.getTherapistsForOwner(ownerId)
-    if (isOwnerManager(login, db)) return all
     val shops = visibleShopIds(login, db)
     val visibleIds = db.getEmployeeIdsForShops(shops)
     return all.filter { it.id in visibleIds }
@@ -343,7 +336,7 @@ fun Route.mobileFeatureRoutes(db: DataBase) {
         if (shopId != null && !managerSeesShop(shopId, ownerId, login, db)) {
             return@get call.respond(HttpStatusCode.NotFound, "Customer not found")
         }
-        val shopIds = if (isOwnerManager(login, db)) null else visibleShopIds(login, db)
+        val shopIds = visibleShopIds(login, db)
         val timeline = db.getCustomerTimeline(customerId, ownerId, shopId, before, limit, shopIds)
             ?: return@get call.respond(HttpStatusCode.NotFound, "Customer not found")
         call.respond(timeline)
