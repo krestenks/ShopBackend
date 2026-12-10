@@ -102,7 +102,7 @@ object ShopBackend {
         // Records call-blocking events to the admin log and SMSes the admin (see ReliabilityAlerter).
         val reliabilityAlerter = asterisk.ReliabilityAlerter(db, asteriskConfig, amiClient, smsQueue)
         AsteriskEventHandler(amiClient, db).start()
-        val ariClient = AriClient(asteriskConfig)
+        val ariClient = AriClient(asteriskConfig, amiClient)
         val modemScanner = ModemScanner(db, asteriskConfig, amiClient)
         // Hoisted so the deferred-reload drain below can reach it: a trunk-config change that
         // arrives while a GSM call is up is withheld rather than dropping the call, and applied

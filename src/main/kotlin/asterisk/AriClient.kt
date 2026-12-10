@@ -9,6 +9,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Minimal ARI client used for dynamic PJSIP provisioning (no config file edits,
@@ -25,7 +29,7 @@ import kotlinx.serialization.json.addJsonObject
  * plus res_pjsip.conf "endpoint_identifier_order" left at default. Without this,
  * the PUT returns 403/404.
  */
-class AriClient(private val config: AsteriskConfig) {
+class AriClient(private val config: AsteriskConfig, private val amiClient: AmiClient? = null) {
 
     private val client = HttpClient(CIO)
 
@@ -86,7 +90,7 @@ class AriClient(private val config: AsteriskConfig) {
      * username (= endpointId), or PJSIP's AOR lookup on REGISTER fails with 404.
      */
     private suspend fun upsertSipAccount(endpointId: String, sipPassword: String, context: String, maxContacts: Int = 3) {
-        putConfig("aor", endpointId, mapOf(
+        putAor(endpointId, mapOf(
             "max_contacts" to maxContacts.toString(),
             "qualify_frequency" to qualifyFrequencyFor(endpointId).toString(),
             // Manager phones (esp. Samsung) intermittently stall answering OPTIONS for ~1s+
@@ -134,6 +138,49 @@ class AriClient(private val config: AsteriskConfig) {
             deleteConfig("aor", endpointId)
         }
         deleteConfig("aor", "${config.endpointId(shopId)}-aor")   // pre-fix AOR name, if present
+    }
+
+    /**
+     * Writes an AOR only when its stored fields differ from [fields], then removes the stored
+     * contact list. Asterisk stores every contact of the AOR, registered ones included, in the
+     * stored object's contact field, and reads them back as permanent contacts.
+     */
+    private suspend fun putAor(id: String, fields: Map<String, String>) {
+        val existing = getConfig("aor", id)
+        if (existing == null || fields.any { (k, v) -> !sameAorValue(existing[k], v) }) {
+            putConfig("aor", id, fields)
+        }
+        val client = amiClient ?: return
+        when (client.removeStoredAorContacts(id)) {
+            null -> println("[ARI] aor $id: stored contacts could not be checked")
+            true -> println("[ARI] aor $id: removed permanent contacts from the stored object")
+            false -> Unit
+        }
+    }
+
+    /** Compares a stored AOR value with a configured one; Asterisk stores yes as true and 15 as 15.000000. */
+    private fun sameAorValue(stored: String?, wanted: String): Boolean {
+        if (stored == null) return false
+        fun norm(v: String) = when (v.lowercase()) { "yes" -> "true"; "no" -> "false"; else -> v }
+        val a = norm(stored); val b = norm(wanted)
+        if (a == b) return true
+        val x = a.toDoubleOrNull(); val y = b.toDoubleOrNull()
+        return x != null && y != null && x == y
+    }
+
+    /** Fields of a dynamic PJSIP object, or null when it does not exist. */
+    private suspend fun getConfig(objectType: String, id: String): Map<String, String>? {
+        val resp = client.get("${config.ariBaseUrl}/ari/asterisk/config/dynamic/res_pjsip/$objectType/$id") {
+            basicAuth(config.ariUsername, config.ariPassword)
+        }
+        if (resp.status == HttpStatusCode.NotFound) return null
+        if (resp.status.value !in 200..299) {
+            throw AriException("GET $objectType/$id failed: ${resp.status} ${resp.bodyAsText().take(300)}")
+        }
+        return Json.parseToJsonElement(resp.bodyAsText()).jsonArray.associate {
+            val o = it.jsonObject
+            o.getValue("attribute").jsonPrimitive.content to o.getValue("value").jsonPrimitive.content
+        }
     }
 
     private suspend fun putConfig(objectType: String, id: String, fields: Map<String, String>) {

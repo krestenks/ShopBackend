@@ -8,6 +8,7 @@ import org.asteriskjava.manager.ManagerConnectionFactory
 import org.asteriskjava.manager.ManagerConnectionState
 import org.asteriskjava.manager.action.AbstractManagerAction
 import org.asteriskjava.manager.action.CommandAction
+import org.asteriskjava.manager.action.DbPutAction
 import org.asteriskjava.manager.action.ManagerAction
 import org.asteriskjava.manager.action.OriginateAction
 import org.asteriskjava.manager.event.ManagerEvent
@@ -174,6 +175,22 @@ class AmiClient(private val config: AsteriskConfig) {
      */
     fun commandOrNull(cliCommand: String): List<String>? =
         (rawCommand(cliCommand) as? CommandResponse)?.result
+
+    /**
+     * Removes the contact field from an AOR stored in astdb (family pjsip/aor). Returns true when
+     * one was removed, false when there was none, null when the AOR could not be read or written.
+     */
+    fun removeStoredAorContacts(aorId: String): Boolean? {
+        val lines = commandOrNull("database get pjsip/aor aor/$aorId") ?: return null
+        val value = lines.firstOrNull { it.startsWith("Value: ") }?.removePrefix("Value: ") ?: return null
+        val stored = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(value) as kotlinx.serialization.json.JsonObject
+        }.getOrNull() ?: return null
+        if (!stored.containsKey("contact")) return false
+        val cleaned = kotlinx.serialization.json.JsonObject(stored - "contact").toString()
+        val response = runCatching { sendAction(DbPutAction("pjsip/aor", "aor/$aorId", cleaned)) }.getOrNull()
+        return if (response?.response == "Success") true else null
+    }
 
     private fun rawCommand(cliCommand: String): ManagerResponse? =
         runCatching { sendAction(CommandAction(cliCommand)) }.getOrNull()
