@@ -4752,11 +4752,31 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         }
     }
 
+    /** Deletes the shop and its telephony settings (SIM, modem, SIP passwords). */
     fun deleteShop(id: Int) {
         connection.prepareStatement("DELETE FROM shops WHERE id = ?").use { stmt ->
             stmt.setInt(1, id)
             stmt.executeUpdate()
         }
+        connection.prepareStatement("DELETE FROM shop_telephony_config WHERE shop_id = ?").use { stmt ->
+            stmt.setInt(1, id)
+            stmt.executeUpdate()
+        }
+    }
+
+    /** Deletes the telephony settings of shops that no longer exist; returns their shop ids. */
+    fun deleteOrphanTelephonyConfigs(): List<Int> {
+        val ids = mutableListOf<Int>()
+        connection.prepareStatement(
+            "SELECT shop_id FROM shop_telephony_config WHERE shop_id NOT IN (SELECT id FROM shops)"
+        ).use { stmt ->
+            val rs = stmt.executeQuery()
+            while (rs.next()) ids += rs.getInt(1)
+        }
+        connection.prepareStatement(
+            "DELETE FROM shop_telephony_config WHERE shop_id NOT IN (SELECT id FROM shops)"
+        ).use { it.executeUpdate() }
+        return ids
     }
 
     fun getShopById(id: Int): Shop? {

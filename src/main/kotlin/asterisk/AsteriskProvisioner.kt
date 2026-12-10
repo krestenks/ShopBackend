@@ -128,6 +128,13 @@ class AsteriskProvisioner(
      * files. Safe to run at startup: brings a rebuilt/blank Asterisk back in sync.
      */
     suspend fun provisionAllConfigured() {
+        // Telephony settings of deleted shops: drop them and their SIP accounts, so no trunk is
+        // written for a shop that no longer exists.
+        for (shopId in db.deleteOrphanTelephonyConfigs()) {
+            runCatching { ariClient.deleteEndpoint(shopId) }
+                .onFailure { println("[Asterisk] deleted shop $shopId: SIP accounts not removed: ${it.message}") }
+            println("[Asterisk] deleted shop $shopId: telephony settings removed")
+        }
         promptGenerator.generateSharedPrompts()
         // Internal SIP accounts (manager + in-shop device) exist for EVERY shop —
         // intercom calling must not depend on a SIM being assigned.

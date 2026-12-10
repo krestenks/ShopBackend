@@ -539,4 +539,21 @@ class ManagerAppFeaturesTest {
         }
         assertEquals(2, m.load(1).shops.size)
     }
+
+    // ── Shop deletion removes the telephony settings ─────────────────────────
+
+    @Test
+    fun `deleting a shop removes its telephony settings, and orphans are cleared`() {
+        val w = world()
+        val db = w.db
+        db.upsertShopTelephonyConfig(ShopTelephonyConfig(shopId = w.aor, imsi = "238020000000001"))
+        db.upsertShopTelephonyConfig(ShopTelephonyConfig(shopId = w.duo, imsi = "238020000000002"))
+        db.deleteShop(w.aor)
+        assertEquals(listOf(w.duo), db.getAllConfiguredShopTelephonyConfigs().map { it.shopId })
+
+        db.upsertShopTelephonyConfig(ShopTelephonyConfig(shopId = 999, imsi = "238020000000003"))
+        assertEquals(listOf(999), db.deleteOrphanTelephonyConfigs())
+        assertEquals(listOf(w.duo), db.getAllConfiguredShopTelephonyConfigs().map { it.shopId })
+        assertEquals(emptyList<Int>(), db.deleteOrphanTelephonyConfigs())
+    }
 }

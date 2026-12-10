@@ -1147,6 +1147,7 @@ class WebAdmin(
                 if (id != null) {
                     if (impOwnerId == null || db.isShopOwnedBy(id, impOwnerId)) {
                         db.deleteShop(id)
+                        asteriskAdmin?.let { adm -> runCatching { adm.provisioner.deprovisionShop(id) } }
                     }
                 }
                 call.respondRedirect("/shops")
@@ -4284,7 +4285,10 @@ class WebAdmin(
                 val session = call.sessions.get<OwnerSession>()!!
                 val id = call.request.queryParameters["id"]?.toIntOrNull()
                     ?: return@get call.respondRedirect("/owner/shops")
-                if (db.isShopOwnedBy(id, session.ownerId)) db.deleteShop(id)
+                if (db.isShopOwnedBy(id, session.ownerId)) {
+                    db.deleteShop(id)
+                    asteriskAdmin?.let { adm -> runCatching { adm.provisioner.deprovisionShop(id) } }
+                }
                 call.respondRedirect("/owner/shops")
             }
 
