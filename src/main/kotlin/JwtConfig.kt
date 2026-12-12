@@ -58,11 +58,15 @@ object JwtConfig {
                             if (jwtVersion != storedVersion) {
                                 println("[JwtConfig] REVOKED token for $role id=$userId " +
                                         "(jwt=$jwtVersion db=$storedVersion) — force-logout in effect")
+                                AppSessions.forget(request.local.remoteAddress)
                                 return@validate null   // → 401 Unauthorized
                             }
                         }
                     }
 
+                    credential.payload.getClaim("role")?.asString()?.let { role ->
+                        AppSessions.record(request.local.remoteAddress, role, userId)
+                    }
                     JWTPrincipal(credential.payload)
                 }
             }

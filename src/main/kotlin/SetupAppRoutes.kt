@@ -57,6 +57,36 @@ class SetupAppRoutes(
      */
     private val appBaseUrl: String? = System.getenv("APP_BASE_URL")?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() },
 ) {
+
+    /** Time since the last app request after which the phone counts as no longer logged in. */
+    private val loggedInWindowMillis = 5 * 60_000L
+
+    /**
+     * The account the phone's app last made a request with: username and name while the last
+     * request is under 5 minutes old, otherwise the last account and its age in grey.
+     */
+    private fun FlowContent.loggedInCell(addresses: List<String>) {
+        val seen = addresses.mapNotNull { AppSessions.seen(it) }.maxByOrNull { it.atMillis }
+        if (seen == null) { +"—"; return }
+        val label = when (seen.role) {
+            "manager" -> {
+                val manager = db.getManagerById(seen.userId)
+                val username = db.getManagerAppAccountUsername(seen.userId) ?: manager?.username ?: "manager ${seen.userId}"
+                if (manager != null) "$username (${manager.name})" else username
+            }
+            "shop" -> db.getShopAppAccountUsername(seen.userId) ?: "shop ${seen.userId}"
+            else -> "${seen.role} ${seen.userId}"
+        }
+        val ageMillis = System.currentTimeMillis() - seen.atMillis
+        val age = if (ageMillis < 60_000) "${ageMillis / 1000} s ago" else "${ageMillis / 60_000} min ago"
+        if (ageMillis < loggedInWindowMillis) {
+            +label
+            br(); small("dev-offline") { +"last request $age" }
+        } else {
+            small("dev-offline") { +"last: $label, $age" }
+        }
+    }
+
     @Serializable
     data class SetupAppSession(
         val role: String,
@@ -610,7 +640,7 @@ class SetupAppRoutes(
                         p { +"No phones have joined yet." }
                     } else {
                         table(classes = "devices") {
-                            tr { th { +"Phone" }; th { +"Address" }; th { +"Status" }; th { +"Rename" }; th { +"Actions" } }
+                            tr { th { +"Phone" }; th { +"Address" }; th { +"Status" }; th { +"Logged in as" }; th { +"Rename" }; th { +"Actions" } }
                             devices.sortedBy { (it.label ?: it.name).lowercase() }.forEach { d ->
                                 tr {
                                     td {
@@ -622,6 +652,7 @@ class SetupAppRoutes(
                                         if (d.online) span("dev-online") { +"● online" }
                                         else span("dev-offline") { +"○ offline" }
                                     }
+                                    td { loggedInCell(d.addresses) }
                                     td {
                                         form(action = "/setup-app/devices/${d.id}/label", method = FormMethod.post) {
                                             textInput { name = "label"; value = d.label ?: ""; attributes["placeholder"] = "name"; attributes["style"] = "width:130px;display:inline-block;margin-right:4px;padding:4px 8px" }
