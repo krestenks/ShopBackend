@@ -56,6 +56,8 @@ class SetupAppRoutes(
      * Unset → previous behaviour (control-plane hostname template + PUBLIC_BASE_URL).
      */
     private val appBaseUrl: String? = System.getenv("APP_BASE_URL")?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() },
+    /** Reads the SIP registrations for the Phones page; null leaves that column empty. */
+    private val amiClient: asterisk.AmiClient? = null,
 ) {
 
     /** Time since the last app request after which the phone counts as no longer logged in. */
@@ -65,6 +67,27 @@ class SetupAppRoutes(
      * The account the phone's app last made a request with: username and name while the last
      * request is under 5 minutes old, otherwise the last account and its age in grey.
      */
+    /**
+     * The SIP lines registered on Asterisk from the phone's address, with the username of each
+     * manager line (mgr{id}); "?" when Asterisk could not be asked.
+     */
+    private fun FlowContent.sipLinesCell(addresses: List<String>, sipLines: Map<String, List<String>>?) {
+        if (sipLines == null) { +"?"; return }
+        val aors = addresses.flatMap { sipLines[it].orEmpty() }.distinct()
+        if (aors.isEmpty()) { +"—"; return }
+        aors.forEachIndexed { i, aor ->
+            if (i > 0) br()
+            val managerId = aor.removePrefix("mgr").toIntOrNull()?.takeIf { aor.startsWith("mgr") }
+            if (managerId != null) {
+                val username = db.getManagerAppAccountUsername(managerId) ?: db.getManagerById(managerId)?.username
+                strong { +aor }
+                if (username != null) +" ($username)"
+            } else {
+                +aor
+            }
+        }
+    }
+
     private fun FlowContent.loggedInCell(addresses: List<String>) {
         val seen = addresses.mapNotNull { AppSessions.seen(it) }.maxByOrNull { it.atMillis }
         if (seen == null) { +"—"; return }
@@ -640,7 +663,8 @@ class SetupAppRoutes(
                         p { +"No phones have joined yet." }
                     } else {
                         table(classes = "devices") {
-                            tr { th { +"Phone" }; th { +"Address" }; th { +"Status" }; th { +"Logged in as" }; th { +"Rename" }; th { +"Actions" } }
+                            tr { th { +"Phone" }; th { +"Address" }; th { +"Status" }; th { +"Logged in as" }; th { +"SIP lines" }; th { +"Rename" }; th { +"Actions" } }
+                            val sipLines = amiClient?.registeredAorsByAddressOrNull()
                             devices.sortedBy { (it.label ?: it.name).lowercase() }.forEach { d ->
                                 tr {
                                     td {
@@ -653,6 +677,7 @@ class SetupAppRoutes(
                                         else span("dev-offline") { +"○ offline" }
                                     }
                                     td { loggedInCell(d.addresses) }
+                                    td { sipLinesCell(d.addresses, sipLines) }
                                     td {
                                         form(action = "/setup-app/devices/${d.id}/label", method = FormMethod.post) {
                                             textInput { name = "label"; value = d.label ?: ""; attributes["placeholder"] = "name"; attributes["style"] = "width:130px;display:inline-block;margin-right:4px;padding:4px 8px" }

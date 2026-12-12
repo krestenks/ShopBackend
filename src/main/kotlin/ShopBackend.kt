@@ -339,7 +339,7 @@ object ShopBackend {
                 appUpdateRoutes()
 
                 // Simple installer page for provisioning new handsets (session + HTML form)
-                SetupAppRoutes(db).install(this)
+                SetupAppRoutes(db, amiClient = amiClient).install(this)
 
                 // Chatbot test pages/API (LM Studio) — only when enabled.
                 if (chatbotService != null) {

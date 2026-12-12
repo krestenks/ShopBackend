@@ -192,6 +192,29 @@ class AmiClient(private val config: AsteriskConfig) {
         return if (response?.response == "Success") true else null
     }
 
+    /**
+     * The SIP registrations stored in Asterisk that have not expired, as AOR names by the address
+     * they were registered from. Null when Asterisk could not be asked.
+     */
+    fun registeredAorsByAddressOrNull(): Map<String, List<String>>? {
+        val lines = commandOrNull("database show registrar") ?: return null
+        val nowSeconds = System.currentTimeMillis() / 1000
+        val result = mutableMapOf<String, MutableList<String>>()
+        for (line in lines) {
+            val start = line.indexOf('{')
+            if (start < 0) continue
+            val o = runCatching {
+                kotlinx.serialization.json.Json.parseToJsonElement(line.substring(start)) as kotlinx.serialization.json.JsonObject
+            }.getOrNull() ?: continue
+            fun field(name: String) = (o[name] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            val address = field("via_addr") ?: continue
+            val aor = field("endpoint") ?: continue
+            val expires = field("expiration_time")?.toLongOrNull() ?: continue
+            if (expires > nowSeconds) result.getOrPut(address) { mutableListOf() } += aor
+        }
+        return result.mapValues { it.value.sorted() }
+    }
+
     private fun rawCommand(cliCommand: String): ManagerResponse? =
         runCatching { sendAction(CommandAction(cliCommand)) }.getOrNull()
 
