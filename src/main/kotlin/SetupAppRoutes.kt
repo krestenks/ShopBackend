@@ -658,7 +658,7 @@ class SetupAppRoutes(
                     return@get
                 }
                 call.respondSetupPage("Devices", "/setup-app/devices") {
-                    p("hint") { +"Phones joined to your secure network. \"Log out\" disconnects a phone (it can rejoin); \"Remove\" revokes it (must be re-onboarded)." }
+                    p("hint") { +"Phones joined to your secure network. \"Disconnect\" cuts a phone off the secure network until it rejoins; the app stays logged in but cannot reach the server. \"Remove\" revokes it (must be re-onboarded). To log out a manager's app, use Force Logout Phone on the manager's edit page; it logs out every phone using that account." }
                     if (devices.isEmpty()) {
                         p { +"No phones have joined yet." }
                     } else {
@@ -690,7 +690,9 @@ class SetupAppRoutes(
                                             submitInput(classes = "btn") { value = "Re-onboard" }
                                         }
                                         form(action = "/setup-app/devices/${d.id}/logout", method = FormMethod.post) {
-                                            submitInput(classes = "btn") { value = "Log out" }
+                                            attributes["onsubmit"] =
+                                                "return confirm('Disconnect ${d.name} from the secure network? It cannot reach the server until it rejoins.')"
+                                            submitInput(classes = "btn") { value = "Disconnect" }
                                         }
                                         form(action = "/setup-app/devices/${d.id}/remove", method = FormMethod.post) {
                                             attributes["onsubmit"] =
