@@ -658,7 +658,7 @@ class SetupAppRoutes(
                     return@get
                 }
                 call.respondSetupPage("Devices", "/setup-app/devices") {
-                    p("hint") { +"Phones joined to your secure network. \"Disconnect\" cuts a phone off the secure network until it rejoins; the app stays logged in but cannot reach the server. \"Remove\" revokes it (must be re-onboarded). To log out a manager's app, use Force Logout Phone on the manager's edit page; it logs out every phone using that account." }
+                    p("hint") { +"Phones joined to your secure network. \"Log out app\" logs out the app on that phone only; it stays on the secure network and can log in again. \"Disconnect\" cuts a phone off the secure network until it rejoins. \"Remove\" revokes it (must be re-onboarded)." }
                     if (devices.isEmpty()) {
                         p { +"No phones have joined yet." }
                     } else {
@@ -688,6 +688,11 @@ class SetupAppRoutes(
                                         form(action = "/setup-app/devices/${d.id}/reonboard", method = FormMethod.post) {
                                             hiddenInput { name = "label"; value = d.label ?: d.name }
                                             submitInput(classes = "btn") { value = "Re-onboard" }
+                                        }
+                                        form(action = "/setup-app/devices/${d.id}/applogout", method = FormMethod.post) {
+                                            attributes["onsubmit"] =
+                                                "return confirm('Log out the app on ${d.label ?: d.name}? The phone stays on the secure network.')"
+                                            submitInput(classes = "btn") { value = "Log out app" }
                                         }
                                         form(action = "/setup-app/devices/${d.id}/logout", method = FormMethod.post) {
                                             attributes["onsubmit"] =
@@ -750,6 +755,13 @@ class SetupAppRoutes(
             post("/setup-app/devices/{id}/logout") {
                 val id = call.parameters["id"] ?: return@post call.respond(HttpStatusCode.BadRequest)
                 runCatching { revokeDevice(id, remove = false) }
+                call.respondRedirect("/setup-app/devices")
+            }
+            post("/setup-app/devices/{id}/applogout") {
+                val id = call.parameters["id"] ?: return@post call.respond(HttpStatusCode.BadRequest)
+                val device = runCatching { listDevices() }.getOrNull()?.firstOrNull { it.id == id }
+                device?.addresses?.forEach { AppSessions.requestLogout(it) }
+                println("[Phones] app logout requested for ${device?.name ?: "unknown device $id"} ${device?.addresses.orEmpty()}")
                 call.respondRedirect("/setup-app/devices")
             }
             post("/setup-app/devices/{id}/remove") {

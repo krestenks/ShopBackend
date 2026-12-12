@@ -64,6 +64,12 @@ object JwtConfig {
                         }
                     }
 
+                    val address = request.local.remoteAddress
+                    if (AppSessions.isLoggedOut(address, credential.payload.issuedAt?.time)) {
+                        println("[JwtConfig] app logout in effect for the phone at $address (user id=$userId)")
+                        AppSessions.forget(address)
+                        return@validate null   // → 401 Unauthorized
+                    }
                     credential.payload.getClaim("role")?.asString()?.let { role ->
                         AppSessions.record(request.local.remoteAddress, role, userId)
                     }
@@ -89,6 +95,7 @@ object JwtConfig {
         return JWT.create()
             .withAudience(audience)
             .withIssuer(issuer)
+            .withIssuedAt(Date())
             .withClaim("userId", userId)
             .withClaim("role", role)
             .withClaim("tokenVersion", tokenVersion)

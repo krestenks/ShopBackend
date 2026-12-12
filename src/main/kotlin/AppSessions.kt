@@ -9,6 +9,9 @@ object AppSessions {
 
     private val byAddress = ConcurrentHashMap<String, Seen>()
 
+    /** Time of a logout requested for the phone at an address; tokens issued before it are refused. */
+    private val logoutAt = ConcurrentHashMap<String, Long>()
+
     fun record(address: String, role: String, userId: Int) {
         byAddress[address] = Seen(role, userId, System.currentTimeMillis())
     }
@@ -18,4 +21,19 @@ object AppSessions {
     }
 
     fun seen(address: String): Seen? = byAddress[address]
+
+    /** Logs out the app on the phone at [address]: its tokens issued before now are refused. */
+    fun requestLogout(address: String) {
+        logoutAt[address] = System.currentTimeMillis()
+        byAddress.remove(address)
+    }
+
+    /**
+     * True when a logout was requested for [address] after the token was issued. A token without
+     * an issue time counts as issued before the logout.
+     */
+    fun isLoggedOut(address: String, issuedAtMillis: Long?): Boolean {
+        val at = logoutAt[address] ?: return false
+        return issuedAtMillis == null || issuedAtMillis + 1000 <= at
+    }
 }
