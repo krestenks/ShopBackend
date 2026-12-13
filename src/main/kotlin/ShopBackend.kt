@@ -158,6 +158,9 @@ object ShopBackend {
             resyncDevices = { downShops -> provisioner.resyncModemDevices(downShops) },
         ).start()
 
+        // Alert when a modem drops off USB without the backend causing it. See [ModemUsbDropoutMonitor].
+        asterisk.ModemUsbDropoutMonitor(db, amiClient, reliabilityAlerter, { firmwareUpdater.activeUnit() != null }).start()
+
         // Detect one-way audio on an answered manager call — the phone's mic uplink goes dead so the
         // customer hears silence and hangs up (~15 s in, logs as OPERATOR_BRIDGED cause=31). Asterisk
         // doesn't drop it and the modem is fine, so it was invisible until customers complained.

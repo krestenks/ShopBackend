@@ -74,6 +74,7 @@ class PortCycler(
                     "Refused: ${decision.reason}."
                 } else {
                     println("[Recovery] power-cycle target=$usbPort evidence=${decision.reason} callLive=false")
+                    ModemUsbExpected.expect(usbPort, 180_000L)
                     val result = runHelper(usbPort)
                     // Recorded after the act, so that no database write sits between the guard and the helper.
                     runCatching {

@@ -126,6 +126,7 @@ class ModemScanner(
                 return "Refused: a trunk may hold this modem now. Nothing was changed."
             }
             println("[Recovery] prepare-modem target=$usbPort evidence=$before steps=${plan.joinToString(";") { it.command }} callLive=false")
+            if (plan.any { it.restartsModem }) ModemUsbExpected.expect(usbPort, 180_000L)
             return radio.prepare(path, plan).joinToString(" ")
         }
     }
