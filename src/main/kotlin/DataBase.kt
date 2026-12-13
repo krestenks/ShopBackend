@@ -624,7 +624,9 @@ class DataBase(dbFileName: String = "ShopManager.db") {
 
     init {
         Class.forName("org.sqlite.JDBC")
-        val dbUrl = "jdbc:sqlite:${dbFile.absolutePath}"
+        // Transactions start with BEGIN IMMEDIATE: they take the write lock first and wait for
+        // another connection's write, where a deferred read-then-write transaction gets SQLITE_BUSY.
+        val dbUrl = "jdbc:sqlite:${dbFile.absolutePath}?transaction_mode=IMMEDIATE"
         connection = DriverManager.getConnection(dbUrl)
 
         // Wait (up to 5s) for a lock instead of failing immediately with SQLITE_BUSY.
