@@ -2338,53 +2338,54 @@ class DataBase(dbFileName: String = "ShopManager.db") {
     fun authenticateShop(username: String, password: String): Shop? {
         // Some deployments may have a shops table without username/password_hash columns.
         // In that case, shop login is simply unavailable (manager login still works).
-        val rs = try {
-            val stmt = connection.prepareStatement("SELECT * FROM shops WHERE username = ?")
-            stmt.setString(1, username)
-            stmt.executeQuery()
+        val stmt = try {
+            connection.prepareStatement("SELECT * FROM shops WHERE username = ?")
         } catch (e: Exception) {
             println("authenticateShop: shops login not available (${e.message})")
             return null
         }
-
-        if (rs.next()) {
-            val hash = rs.getString("password_hash")
-            if (BCrypt.checkpw(password, hash)) {
-                return Shop(
-                    id = rs.getInt("id"),
-                    name = rs.getString("name"),
-                    address = rs.getString("address"),
-                    directions = rs.getString("directions"),
-                    managerId = rs.getInt("manager_id")
-                )
+        stmt.use {
+            val rs = try {
+                stmt.setString(1, username)
+                stmt.executeQuery()
+            } catch (e: Exception) {
+                println("authenticateShop: shops login not available (${e.message})")
+                return null
             }
+            if (rs.next()) {
+                val hash = rs.getString("password_hash")
+                if (BCrypt.checkpw(password, hash)) {
+                    return Shop(
+                        id = rs.getInt("id"),
+                        name = rs.getString("name"),
+                        address = rs.getString("address"),
+                        directions = rs.getString("directions"),
+                        managerId = rs.getInt("manager_id")
+                    )
+                }
+            }
+            return null
         }
-
-        rs.close()
-        return null
     }
 
     fun authenticateManager(username: String, password: String): Manager? {
-        val stmt = connection.prepareStatement("SELECT * FROM managers WHERE username = ?")
-        stmt.setString(1, username)
-        val rs = stmt.executeQuery()
-
-        if (rs.next()) {
-            val hash = rs.getString("password_hash")
-            if (BCrypt.checkpw(password, hash)) {
-                return Manager(
-                    id = rs.getInt("id"),
-                    name = rs.getString("name"),
-                    username = rs.getString("username"),
-                    passwordHash = rs.getString("password_hash"),
-                    phone = rs.getString("phone")
-                )
+        connection.prepareStatement("SELECT * FROM managers WHERE username = ?").use { stmt ->
+            stmt.setString(1, username)
+            val rs = stmt.executeQuery()
+            if (rs.next()) {
+                val hash = rs.getString("password_hash")
+                if (BCrypt.checkpw(password, hash)) {
+                    return Manager(
+                        id = rs.getInt("id"),
+                        name = rs.getString("name"),
+                        username = rs.getString("username"),
+                        passwordHash = rs.getString("password_hash"),
+                        phone = rs.getString("phone")
+                    )
+                }
             }
+            return null
         }
-
-        rs.close()
-        stmt.close()
-        return null
     }
 
 
@@ -2537,16 +2538,16 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         val token = UUID.randomUUID().toString().replace("-", "").take(12)
         val createdAt = System.currentTimeMillis()
 
-        val stmt = connection.prepareStatement(
+        connection.prepareStatement(
             "INSERT INTO booking_links (token, phone, customer_id, shop_id, created_at) VALUES (?, ?, ?, ?, ?)"
-        )
-        stmt.setString(1, token)
-        stmt.setString(2, phone)
-        stmt.setInt(3, customerId)
-        stmt.setInt(4, shopId)
-        stmt.setLong(5, createdAt)
-        stmt.executeUpdate()
-        stmt.close()
+        ).use { stmt ->
+            stmt.setString(1, token)
+            stmt.setString(2, phone)
+            stmt.setInt(3, customerId)
+            stmt.setInt(4, shopId)
+            stmt.setLong(5, createdAt)
+            stmt.executeUpdate()
+        }
 
         return token
     }
@@ -2579,15 +2580,11 @@ class DataBase(dbFileName: String = "ShopManager.db") {
 
 
     fun getCustomerIdByPhone(phone: String): Int? {
-        val stmt = connection.prepareStatement("SELECT id FROM customers WHERE phone = ?")
-        stmt.setString(1, phone)
-        val rs = stmt.executeQuery()
-
-        val id = if (rs.next()) rs.getInt("id") else null
-
-        rs.close()
-        stmt.close()
-        return id
+        connection.prepareStatement("SELECT id FROM customers WHERE phone = ?").use { stmt ->
+            stmt.setString(1, phone)
+            val rs = stmt.executeQuery()
+            return if (rs.next()) rs.getInt("id") else null
+        }
     }
 
     /**
@@ -2605,13 +2602,10 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         }
 
         // Retrieve last inserted row ID (works in SQLite)
-        val idStmt = connection.createStatement()
-        val rs = idStmt.executeQuery("SELECT last_insert_rowid()")
-        val id = if (rs.next()) rs.getInt(1) else throw Exception("Failed to retrieve new customer ID")
-
-        rs.close()
-        idStmt.close()
-        return id
+        connection.createStatement().use { idStmt ->
+            val rs = idStmt.executeQuery("SELECT last_insert_rowid()")
+            return if (rs.next()) rs.getInt(1) else throw Exception("Failed to retrieve new customer ID")
+        }
     }
 
     /**
@@ -2916,63 +2910,57 @@ class DataBase(dbFileName: String = "ShopManager.db") {
 
     // Add a new appointment with placeholder price (to be updated later)
     fun addAppointment(employeeId: Int, shopId: Int, customerId: Int, dateTime: Long, duration: Int): Int {
-        val stmt = connection.prepareStatement(
+        val appointmentId = connection.prepareStatement(
             "INSERT INTO appointments (employee_id, shop_id, customer_id, date_time, duration, price, status) VALUES (?, ?, ?, ?, ?, ?, 'Waiting')"
-        )
-        stmt.setInt(1, employeeId)
-        stmt.setInt(2, shopId)
-        stmt.setInt(3, customerId)
-        stmt.setLong(4, dateTime)
-        stmt.setInt(5, duration)
-        stmt.setDouble(6, 0.0)
-        stmt.executeUpdate()
-        stmt.close()
+        ).use { stmt ->
+            stmt.setInt(1, employeeId)
+            stmt.setInt(2, shopId)
+            stmt.setInt(3, customerId)
+            stmt.setLong(4, dateTime)
+            stmt.setInt(5, duration)
+            stmt.setDouble(6, 0.0)
+            stmt.executeUpdate()
+            connection.prepareStatement("SELECT last_insert_rowid() AS id").use { query ->
+                val rs = query.executeQuery()
+                if (rs.next()) rs.getInt("id") else -1
+            }
+        }
 
         // A booking is activity, even one entered on the customer's behalf.
         touchCustomerActivity(customerId)
-
-// Retrieve last inserted row id
-        val query = connection.prepareStatement("SELECT last_insert_rowid() AS id")
-        val rs = query.executeQuery()
-        val appointmentId = if (rs.next()) rs.getInt("id") else -1
-        rs.close()
-        query.close()
 
         return appointmentId
     }
 
     // Add services to an appointment and update total price
     fun addServicesToAppointment(appointmentId: Int, serviceIds: List<Int>) {
-        val insertStmt = connection.prepareStatement(
-            "INSERT INTO appointment_services (appointment_id, service_id) VALUES (?, ?)"
-        )
         var totalPrice = 0.0
+        connection.prepareStatement(
+            "INSERT INTO appointment_services (appointment_id, service_id) VALUES (?, ?)"
+        ).use { insertStmt ->
+            for (serviceId in serviceIds) {
+                insertStmt.setInt(1, appointmentId)
+                insertStmt.setInt(2, serviceId)
+                insertStmt.addBatch()
 
-        for (serviceId in serviceIds) {
-            insertStmt.setInt(1, appointmentId)
-            insertStmt.setInt(2, serviceId)
-            insertStmt.addBatch()
-
-            // Look up service price
-            val priceStmt = connection.prepareStatement("SELECT price FROM services WHERE id = ?")
-            priceStmt.setInt(1, serviceId)
-            val rs = priceStmt.executeQuery()
-            if (rs.next()) {
-                totalPrice += rs.getDouble("price")
+                // Look up service price
+                connection.prepareStatement("SELECT price FROM services WHERE id = ?").use { priceStmt ->
+                    priceStmt.setInt(1, serviceId)
+                    val rs = priceStmt.executeQuery()
+                    if (rs.next()) {
+                        totalPrice += rs.getDouble("price")
+                    }
+                }
             }
-            rs.close()
-            priceStmt.close()
+            insertStmt.executeBatch()
         }
 
-        insertStmt.executeBatch()
-        insertStmt.close()
-
         // Update appointment price
-        val updateStmt = connection.prepareStatement("UPDATE appointments SET price = ? WHERE id = ?")
-        updateStmt.setDouble(1, totalPrice)
-        updateStmt.setInt(2, appointmentId)
-        updateStmt.executeUpdate()
-        updateStmt.close()
+        connection.prepareStatement("UPDATE appointments SET price = ? WHERE id = ?").use { updateStmt ->
+            updateStmt.setDouble(1, totalPrice)
+            updateStmt.setInt(2, appointmentId)
+            updateStmt.executeUpdate()
+        }
     }
 
     private fun <T> inTransaction(block: () -> T): T {
@@ -3066,22 +3054,22 @@ class DataBase(dbFileName: String = "ShopManager.db") {
      * Does NOT touch status, price, or any other field.
      */
     fun updateAppointmentStartTime(appointmentId: Int, dateTimeMillis: Long, duration: Int) {
-        val stmt = connection.prepareStatement(
+        connection.prepareStatement(
             "UPDATE appointments SET date_time = ?, duration = ? WHERE id = ?"
-        )
-        stmt.setLong(1, dateTimeMillis)
-        stmt.setInt(2, duration)
-        stmt.setInt(3, appointmentId)
-        stmt.executeUpdate()
-        stmt.close()
+        ).use { stmt ->
+            stmt.setLong(1, dateTimeMillis)
+            stmt.setInt(2, duration)
+            stmt.setInt(3, appointmentId)
+            stmt.executeUpdate()
+        }
     }
 
     fun updateAppointmentPrice(appointmentId: Int, price: Double) {
-        val updateStmt = connection.prepareStatement("UPDATE appointments SET price = ? WHERE id = ?")
-        updateStmt.setDouble(1, price)
-        updateStmt.setInt(2, appointmentId)
-        updateStmt.executeUpdate()
-        updateStmt.close()
+        connection.prepareStatement("UPDATE appointments SET price = ? WHERE id = ?").use { updateStmt ->
+            updateStmt.setDouble(1, price)
+            updateStmt.setInt(2, appointmentId)
+            updateStmt.executeUpdate()
+        }
     }
 
     fun isAppointmentOverlapping(employeeId: Int, startMillis: Long, durationMinutes: Int): Boolean {
@@ -3093,49 +3081,44 @@ class DataBase(dbFileName: String = "ShopManager.db") {
           AND date_time < ? 
           AND (date_time + (duration + 5) * 60000) > ?
     """
-        val stmt = connection.prepareStatement(sql)
-        stmt.setInt(1, employeeId)
-        stmt.setLong(2, endMillis)
-        stmt.setLong(3, startMillis)
-        val rs = stmt.executeQuery()
-        val count = if (rs.next()) rs.getInt(1) else 0
-        rs.close()
-        stmt.close()
-        return count > 0
+        connection.prepareStatement(sql).use { stmt ->
+            stmt.setInt(1, employeeId)
+            stmt.setLong(2, endMillis)
+            stmt.setLong(3, startMillis)
+            val rs = stmt.executeQuery()
+            val count = if (rs.next()) rs.getInt(1) else 0
+            return count > 0
+        }
     }
 
 
     // Fetch all appointments
     fun getAllAppointments(): List<Appointment> {
-        val stmt = connection.prepareStatement("SELECT * FROM appointments")
-        val rs = stmt.executeQuery()
-        val appointments = mutableListOf<Appointment>()
-
-        while (rs.next()) {
-            appointments.add(
-                Appointment(
-                    id = rs.getInt("id"),
-                    employeeId = rs.getInt("employee_id"),
-                    shopId = rs.getInt("shop_id"),
-                    dateTime = rs.getLong("date_time"),
-                    duration = rs.getInt("duration"),
-                    price = rs.getDouble("price")
+        connection.prepareStatement("SELECT * FROM appointments").use { stmt ->
+            val rs = stmt.executeQuery()
+            val appointments = mutableListOf<Appointment>()
+            while (rs.next()) {
+                appointments.add(
+                    Appointment(
+                        id = rs.getInt("id"),
+                        employeeId = rs.getInt("employee_id"),
+                        shopId = rs.getInt("shop_id"),
+                        dateTime = rs.getLong("date_time"),
+                        duration = rs.getInt("duration"),
+                        price = rs.getDouble("price")
+                    )
                 )
-            )
+            }
+            return appointments
         }
-
-        rs.close()
-        stmt.close()
-        return appointments
     }
 
     fun getAppointmentById(id: Int): Appointment? {
-        val stmt = connection.prepareStatement("SELECT * FROM appointments WHERE id = ?")
-        stmt.setInt(1, id)
-        val rs = stmt.executeQuery()
-
-        val appointment = if (rs.next()) {
-            Appointment(
+        connection.prepareStatement("SELECT * FROM appointments WHERE id = ?").use { stmt ->
+            stmt.setInt(1, id)
+            val rs = stmt.executeQuery()
+            if (!rs.next()) return null
+            return Appointment(
                 id = rs.getInt("id"),
                 employeeId = rs.getInt("employee_id"),
                 shopId = rs.getInt("shop_id"),
@@ -3143,13 +3126,7 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                 duration = rs.getInt("duration"),
                 price = rs.getDouble("price")
             )
-        } else {
-            null
         }
-
-        rs.close()
-        stmt.close()
-        return appointment
     }
 
 
@@ -3160,13 +3137,12 @@ class DataBase(dbFileName: String = "ShopManager.db") {
      * the richer [AppointmentWithServices] which includes the [customer] object.
      */
     fun getAppointmentWithServicesById(appointmentId: Int): AppointmentWithServices? {
-        val stmt = connection.prepareStatement("SELECT * FROM appointments WHERE id = ?")
-        stmt.setInt(1, appointmentId)
-        val rs = stmt.executeQuery()
-
-        val result = if (rs.next()) {
+        connection.prepareStatement("SELECT * FROM appointments WHERE id = ?").use { stmt ->
+            stmt.setInt(1, appointmentId)
+            val rs = stmt.executeQuery()
+            if (!rs.next()) return null
             val services = getServicesForAppointment(appointmentId)
-            AppointmentWithServices(
+            return AppointmentWithServices(
                 id = appointmentId,
                 employeeId = rs.getInt("employee_id"),
                 shopId = rs.getInt("shop_id"),
@@ -3181,47 +3157,37 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                 completedAt = try { rs.getLong("completed_at").takeIf { !rs.wasNull() } } catch (_: Exception) { null },
                 actualDurationMinutes = try { rs.getInt("actual_duration_minutes").takeIf { !rs.wasNull() } } catch (_: Exception) { null },
             )
-        } else {
-            null
         }
-
-        rs.close()
-        stmt.close()
-        return result
     }
 
     fun getAppointmentsForShop(shopId: Int): List<AppointmentWithServices> {
-        val stmt = connection.prepareStatement("SELECT * FROM appointments WHERE shop_id = ? ORDER BY date_time ASC")
-        stmt.setInt(1, shopId)
-        val rs = stmt.executeQuery()
-
-        val appointments = mutableListOf<AppointmentWithServices>()
-        while (rs.next()) {
-            val appointmentId = rs.getInt("id")
-            val services = getServicesForAppointment(appointmentId)
-
-            appointments.add(
-                AppointmentWithServices(
-                    id = appointmentId,
-                    employeeId = rs.getInt("employee_id"),
-                    shopId = rs.getInt("shop_id"),
-                    dateTime = rs.getLong("date_time"),
-                    duration = rs.getInt("duration"),
-                    price = rs.getDouble("price"),
-                    services = services,
-                    customer = getCustomerById(rs.getInt("customer_id")),
-                    employee = getEmployeeById(rs.getInt("employee_id")),
-                    status = try { rs.getString("status") ?: "Waiting" } catch (_: Exception) { "Waiting" },
-                    ongoingStartedAt = try { rs.getLong("ongoing_started_at").takeIf { !rs.wasNull() } } catch (_: Exception) { null },
-                    completedAt = try { rs.getLong("completed_at").takeIf { !rs.wasNull() } } catch (_: Exception) { null },
-                    actualDurationMinutes = try { rs.getInt("actual_duration_minutes").takeIf { !rs.wasNull() } } catch (_: Exception) { null },
+        connection.prepareStatement("SELECT * FROM appointments WHERE shop_id = ? ORDER BY date_time ASC").use { stmt ->
+            stmt.setInt(1, shopId)
+            val rs = stmt.executeQuery()
+            val appointments = mutableListOf<AppointmentWithServices>()
+            while (rs.next()) {
+                val appointmentId = rs.getInt("id")
+                val services = getServicesForAppointment(appointmentId)
+                appointments.add(
+                    AppointmentWithServices(
+                        id = appointmentId,
+                        employeeId = rs.getInt("employee_id"),
+                        shopId = rs.getInt("shop_id"),
+                        dateTime = rs.getLong("date_time"),
+                        duration = rs.getInt("duration"),
+                        price = rs.getDouble("price"),
+                        services = services,
+                        customer = getCustomerById(rs.getInt("customer_id")),
+                        employee = getEmployeeById(rs.getInt("employee_id")),
+                        status = try { rs.getString("status") ?: "Waiting" } catch (_: Exception) { "Waiting" },
+                        ongoingStartedAt = try { rs.getLong("ongoing_started_at").takeIf { !rs.wasNull() } } catch (_: Exception) { null },
+                        completedAt = try { rs.getLong("completed_at").takeIf { !rs.wasNull() } } catch (_: Exception) { null },
+                        actualDurationMinutes = try { rs.getInt("actual_duration_minutes").takeIf { !rs.wasNull() } } catch (_: Exception) { null },
+                    )
                 )
-            )
+            }
+            return appointments
         }
-
-        rs.close()
-        stmt.close()
-        return appointments
     }
 
     /**
@@ -3333,24 +3299,21 @@ class DataBase(dbFileName: String = "ShopManager.db") {
 
     // Fetch services linked to an appointment
     fun getServicesForAppointment(appointmentId: Int): List<Service> {
-        val stmt = connection.prepareStatement(
+        val services = mutableListOf<Service>()
+        connection.prepareStatement(
             """
-        SELECT s.id, s.name, s.price, s.duration 
+        SELECT s.id, s.name, s.price, s.duration
         FROM appointment_services aps
         JOIN services s ON aps.service_id = s.id
         WHERE aps.appointment_id = ?
         """.trimIndent()
-        )
-        stmt.setInt(1, appointmentId)
-        val rs = stmt.executeQuery()
-
-        val services = mutableListOf<Service>()
-        while (rs.next()) {
-            services.add(Service(rs.getInt("id"), rs.getString("name"), rs.getDouble("price"), rs.getInt("duration")))
+        ).use { stmt ->
+            stmt.setInt(1, appointmentId)
+            val rs = stmt.executeQuery()
+            while (rs.next()) {
+                services.add(Service(rs.getInt("id"), rs.getString("name"), rs.getDouble("price"), rs.getInt("duration")))
+            }
         }
-
-        rs.close()
-        stmt.close()
         return services
     }
 
@@ -3401,28 +3364,27 @@ class DataBase(dbFileName: String = "ShopManager.db") {
 
     fun getServicesForEmployee(employeeId: Int): List<Service> {
         val services = mutableListOf<Service>()
-        val stmt = connection.prepareStatement(
+        connection.prepareStatement(
             """
         SELECT s.id, s.name, s.price, s.duration
         FROM services s
         JOIN employee_services es ON s.id = es.service_id
         WHERE es.employee_id = ?
         """
-        )
-        stmt.setInt(1, employeeId)
-        val rs = stmt.executeQuery()
-        while (rs.next()) {
-            services.add(
-                Service(
-                    id = rs.getInt("id"),
-                    name = rs.getString("name"),
-                    price = rs.getDouble("price"),
-                    duration = rs.getInt("duration")
+        ).use { stmt ->
+            stmt.setInt(1, employeeId)
+            val rs = stmt.executeQuery()
+            while (rs.next()) {
+                services.add(
+                    Service(
+                        id = rs.getInt("id"),
+                        name = rs.getString("name"),
+                        price = rs.getDouble("price"),
+                        duration = rs.getInt("duration")
+                    )
                 )
-            )
+            }
         }
-        rs.close()
-        stmt.close()
         return services
     }
 
@@ -3493,27 +3455,26 @@ class DataBase(dbFileName: String = "ShopManager.db") {
 
     fun getEmployeesForShop(shopId: Int): List<Employee> {
         val employees = mutableListOf<Employee>()
-        val stmt = connection.prepareStatement(
+        connection.prepareStatement(
             """
-        SELECT e.id, e.name, e.phone 
+        SELECT e.id, e.name, e.phone
         FROM employees e
         JOIN employee_shop es ON e.id = es.employee_id
         WHERE es.shop_id = ?
         """
-        )
-        stmt.setInt(1, shopId)
-        val rs = stmt.executeQuery()
-        while (rs.next()) {
-            employees.add(
-                Employee(
-                    id = rs.getInt("id"),
-                    name = rs.getString("name"),
-                    phone = rs.getString("phone")
+        ).use { stmt ->
+            stmt.setInt(1, shopId)
+            val rs = stmt.executeQuery()
+            while (rs.next()) {
+                employees.add(
+                    Employee(
+                        id = rs.getInt("id"),
+                        name = rs.getString("name"),
+                        phone = rs.getString("phone")
+                    )
                 )
-            )
+            }
         }
-        rs.close()
-        stmt.close()
         return employees
     }
 
@@ -3525,7 +3486,7 @@ class DataBase(dbFileName: String = "ShopManager.db") {
     fun getAvailableEmployeesForShop(shopId: Int): List<Employee> {
         return try {
             val employees = mutableListOf<Employee>()
-            val stmt = connection.prepareStatement(
+            connection.prepareStatement(
                 """
                 SELECT e.id, e.name, e.phone
                 FROM employees e
@@ -3533,20 +3494,19 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                 WHERE es.shop_id = ? AND es.available = 1
                 ORDER BY e.id
                 """.trimIndent()
-            )
-            stmt.setInt(1, shopId)
-            val rs = stmt.executeQuery()
-            while (rs.next()) {
-                employees.add(
-                    Employee(
-                        id = rs.getInt("id"),
-                        name = rs.getString("name"),
-                        phone = rs.getString("phone"),
+            ).use { stmt ->
+                stmt.setInt(1, shopId)
+                val rs = stmt.executeQuery()
+                while (rs.next()) {
+                    employees.add(
+                        Employee(
+                            id = rs.getInt("id"),
+                            name = rs.getString("name"),
+                            phone = rs.getString("phone"),
+                        )
                     )
-                )
+                }
             }
-            rs.close()
-            stmt.close()
             employees
         } catch (_: Exception) {
             // Older DB without column => treat all assigned employees as available
@@ -3665,48 +3625,49 @@ class DataBase(dbFileName: String = "ShopManager.db") {
 
     fun getAllManagers(): List<Manager> {
         val result = mutableListOf<Manager>()
-        val stmt = connection.prepareStatement("SELECT * FROM managers")
-        val rs = stmt.executeQuery()
-        while (rs.next()) {
-            result.add(
-                Manager(
-                    rs.getInt("id"),
-                    rs.getString("name"),
-                    rs.getString("username"),
-                    rs.getString("password_hash"),
-                    rs.getString("phone")
+        connection.prepareStatement("SELECT * FROM managers").use { stmt ->
+            val rs = stmt.executeQuery()
+            while (rs.next()) {
+                result.add(
+                    Manager(
+                        rs.getInt("id"),
+                        rs.getString("name"),
+                        rs.getString("username"),
+                        rs.getString("password_hash"),
+                        rs.getString("phone")
+                    )
                 )
-            )
+            }
         }
-        rs.close()
-        stmt.close()
         return result
     }
 
     fun getManagerById(id: Int): Manager? {
-        val stmt = connection.prepareStatement("SELECT id, name, phone, username FROM managers WHERE id = ?")
-        stmt.setInt(1, id)
-        val rs = stmt.executeQuery()
-        return if (rs.next()) {
-            Manager(
-                id = rs.getInt("id"),
-                name = rs.getString("name"),
-                phone = rs.getString("phone"),
-                passwordHash = "",
-                username = rs.getString("username")
-            )
-        } else {
-            null
+        connection.prepareStatement("SELECT id, name, phone, username FROM managers WHERE id = ?").use { stmt ->
+            stmt.setInt(1, id)
+            val rs = stmt.executeQuery()
+            return if (rs.next()) {
+                Manager(
+                    id = rs.getInt("id"),
+                    name = rs.getString("name"),
+                    phone = rs.getString("phone"),
+                    passwordHash = "",
+                    username = rs.getString("username")
+                )
+            } else {
+                null
+            }
         }
     }
 
     fun updateManager(id: Int, name: String, phone: String, username: String) {
-        val stmt = connection.prepareStatement("UPDATE managers SET name = ?, phone = ?, username = ? WHERE id = ?")
-        stmt.setString(1, name)
-        stmt.setString(2, phone)
-        stmt.setString(3, username)
-        stmt.setInt(4, id)
-        stmt.executeUpdate()
+        connection.prepareStatement("UPDATE managers SET name = ?, phone = ?, username = ? WHERE id = ?").use { stmt ->
+            stmt.setString(1, name)
+            stmt.setString(2, phone)
+            stmt.setString(3, username)
+            stmt.setInt(4, id)
+            stmt.executeUpdate()
+        }
     }
 
     /** Sets a new BCrypt-hashed password for a manager. Used from the owner portal. */
@@ -3849,21 +3810,19 @@ class DataBase(dbFileName: String = "ShopManager.db") {
     }
 
     fun getManagerByUsername(username: String): Manager? {
-        val stmt = connection.prepareStatement("SELECT * FROM managers WHERE username = ?")
-        stmt.setString(1, username)
-        val rs = stmt.executeQuery()
-        val manager = if (rs.next()) {
-            Manager(
-                id = rs.getInt("id"),
-                name = rs.getString("name"),
-                username = rs.getString("username"),
-                passwordHash = rs.getString("password_hash"),
-                phone = rs.getString("phone")
-            )
-        } else null
-        rs.close()
-        stmt.close()
-        return manager
+        connection.prepareStatement("SELECT * FROM managers WHERE username = ?").use { stmt ->
+            stmt.setString(1, username)
+            val rs = stmt.executeQuery()
+            return if (rs.next()) {
+                Manager(
+                    id = rs.getInt("id"),
+                    name = rs.getString("name"),
+                    username = rs.getString("username"),
+                    passwordHash = rs.getString("password_hash"),
+                    phone = rs.getString("phone")
+                )
+            } else null
+        }
     }
 
     fun addEmployee(employee: Employee): Int {
@@ -3914,32 +3873,29 @@ class DataBase(dbFileName: String = "ShopManager.db") {
      * plus any shop whose call pool (shop_manager) includes them. Deduplicated.
      */
     fun getShopsForManager(managerId: Int): List<Shop> {
-        val stmt = connection.prepareStatement(
+        val shops = mutableListOf<Shop>()
+        connection.prepareStatement(
             """
             SELECT DISTINCT s.id, s.name, s.address, s.directions, s.manager_id
             FROM shops s
             LEFT JOIN shop_manager sm ON sm.shop_id = s.id
             WHERE s.manager_id = ? OR sm.manager_id = ?
             """.trimIndent()
-        )
-        stmt.setInt(1, managerId)
-        stmt.setInt(2, managerId)
-        val rs = stmt.executeQuery()
-
-        val shops = mutableListOf<Shop>()
-        while (rs.next()) {
-            val shop = Shop(
-                id = rs.getInt("id"),
-                name = rs.getString("name"),
-                address = rs.getString("address"),
-                directions = rs.getString("directions"),
-                managerId = rs.getInt("manager_id")
-            )
-            shops.add(shop)
+        ).use { stmt ->
+            stmt.setInt(1, managerId)
+            stmt.setInt(2, managerId)
+            val rs = stmt.executeQuery()
+            while (rs.next()) {
+                val shop = Shop(
+                    id = rs.getInt("id"),
+                    name = rs.getString("name"),
+                    address = rs.getString("address"),
+                    directions = rs.getString("directions"),
+                    managerId = rs.getInt("manager_id")
+                )
+                shops.add(shop)
+            }
         }
-
-        rs.close()
-        stmt.close()
         return shops
     }
 
@@ -4796,17 +4752,17 @@ class DataBase(dbFileName: String = "ShopManager.db") {
     }
 
     fun updateShop(id: Int, name: String, address: String?, directions: String?, managerId: Int?) {
-        val stmt = connection.prepareStatement("""
+        connection.prepareStatement("""
         UPDATE shops SET name = ?, address = ?, directions = ?, manager_id = ?
         WHERE id = ?
-    """)
-        stmt.setString(1, name)
-        stmt.setString(2, address)
-        stmt.setString(3, directions)
-        if (managerId != null) stmt.setInt(4, managerId) else stmt.setNull(4, java.sql.Types.INTEGER)
-        stmt.setInt(5, id)
-        stmt.executeUpdate()
-        stmt.close()
+    """).use { stmt ->
+            stmt.setString(1, name)
+            stmt.setString(2, address)
+            stmt.setString(3, directions)
+            if (managerId != null) stmt.setInt(4, managerId) else stmt.setNull(4, java.sql.Types.INTEGER)
+            stmt.setInt(5, id)
+            stmt.executeUpdate()
+        }
     }
 
 
@@ -4830,96 +4786,93 @@ class DataBase(dbFileName: String = "ShopManager.db") {
 
     fun getEmployeesPerShop(): List<Pair<Shop, Employee>> {
         val result = mutableListOf<Pair<Shop, Employee>>()
-        val stmt = connection.prepareStatement("""
+        connection.prepareStatement("""
         SELECT s.id, s.name, s.address, s.directions,
                e.id as emp_id, e.name as emp_name, e.phone
         FROM shop_employee se
         JOIN shops s ON se.shop_id = s.id
         JOIN employees e ON se.employee_id = e.id
         ORDER BY s.id, e.id
-    """.trimIndent())
-        val rs = stmt.executeQuery()
-        while (rs.next()) {
-            val shop = Shop(
-                id = rs.getInt("id"),
-                name = rs.getString("name"),
-                address = rs.getString("address"),
-                directions = rs.getString("directions"),
-                managerId = rs.getInt("manager_id")
-            )
-            val employee = Employee(
-                id = rs.getInt("emp_id"),
-                name = rs.getString("emp_name"),
-                phone = rs.getString("phone")
-            )
-            result += shop to employee
+    """.trimIndent()).use { stmt ->
+            val rs = stmt.executeQuery()
+            while (rs.next()) {
+                val shop = Shop(
+                    id = rs.getInt("id"),
+                    name = rs.getString("name"),
+                    address = rs.getString("address"),
+                    directions = rs.getString("directions"),
+                    managerId = rs.getInt("manager_id")
+                )
+                val employee = Employee(
+                    id = rs.getInt("emp_id"),
+                    name = rs.getString("emp_name"),
+                    phone = rs.getString("phone")
+                )
+                result += shop to employee
+            }
         }
         return result
     }
 
 
     fun getAllEmployeeServiceRelations(): List<Pair<Employee, Service>> {
-        val stmt = connection.prepareStatement("""
-        SELECT e.id, e.name, e.phone, s.id, s.name, s.price, s.duration 
+        val result = mutableListOf<Pair<Employee, Service>>()
+        connection.prepareStatement("""
+        SELECT e.id, e.name, e.phone, s.id, s.name, s.price, s.duration
         FROM employee_services es
         JOIN employees e ON e.id = es.employee_id
         JOIN services s ON s.id = es.service_id
         ORDER BY e.id, s.id
-    """)
-        val rs = stmt.executeQuery()
-        val result = mutableListOf<Pair<Employee, Service>>()
-        while (rs.next()) {
-            val emp = Employee(rs.getInt(1), rs.getString(2), rs.getString(3))
-            val svc = Service(rs.getInt(4), rs.getString(5), rs.getDouble(6), rs.getInt(7))
-            result.add(emp to svc)
+    """).use { stmt ->
+            val rs = stmt.executeQuery()
+            while (rs.next()) {
+                val emp = Employee(rs.getInt(1), rs.getString(2), rs.getString(3))
+                val svc = Service(rs.getInt(4), rs.getString(5), rs.getDouble(6), rs.getInt(7))
+                result.add(emp to svc)
+            }
         }
-        rs.close()
-        stmt.close()
         return result
     }
 
     fun assignServiceToEmployee(employeeId: Int, serviceId: Int) {
-        val stmt = connection.prepareStatement("INSERT OR IGNORE INTO employee_services (employee_id, service_id) VALUES (?, ?)")
-        stmt.setInt(1, employeeId)
-        stmt.setInt(2, serviceId)
-        stmt.executeUpdate()
-        stmt.close()
+        connection.prepareStatement("INSERT OR IGNORE INTO employee_services (employee_id, service_id) VALUES (?, ?)").use { stmt ->
+            stmt.setInt(1, employeeId)
+            stmt.setInt(2, serviceId)
+            stmt.executeUpdate()
+        }
     }
 
     fun removeServiceFromEmployee(employeeId: Int, serviceId: Int) {
-        val stmt = connection.prepareStatement("DELETE FROM employee_services WHERE employee_id = ? AND service_id = ?")
-        stmt.setInt(1, employeeId)
-        stmt.setInt(2, serviceId)
-        stmt.executeUpdate()
-        stmt.close()
+        connection.prepareStatement("DELETE FROM employee_services WHERE employee_id = ? AND service_id = ?").use { stmt ->
+            stmt.setInt(1, employeeId)
+            stmt.setInt(2, serviceId)
+            stmt.executeUpdate()
+        }
     }
 
     fun getEmployeesByShop(shopId: Int): List<Employee> {
-        val stmt = connection.prepareStatement(
-            "SELECT e.id, e.name, e.phone FROM employees e JOIN employee_shop es ON e.id = es.employee_id WHERE es.shop_id = ?"
-        )
-        stmt.setInt(1, shopId)
-        val rs = stmt.executeQuery()
         val employees = mutableListOf<Employee>()
-        while (rs.next()) {
-            employees.add(Employee(rs.getInt("id"), rs.getString("name"), rs.getString("phone")))
+        connection.prepareStatement(
+            "SELECT e.id, e.name, e.phone FROM employees e JOIN employee_shop es ON e.id = es.employee_id WHERE es.shop_id = ?"
+        ).use { stmt ->
+            stmt.setInt(1, shopId)
+            val rs = stmt.executeQuery()
+            while (rs.next()) {
+                employees.add(Employee(rs.getInt("id"), rs.getString("name"), rs.getString("phone")))
+            }
         }
-        rs.close()
-        stmt.close()
         return employees
     }
 
     fun getTotalDurationForServices(serviceIds: List<Int>): Int {
         if (serviceIds.isEmpty()) return 0
         val inClause = serviceIds.joinToString(",")
-        val stmt = connection.prepareStatement(
+        connection.prepareStatement(
             "SELECT SUM(duration) as total FROM services WHERE id IN ($inClause)"
-        )
-        val rs = stmt.executeQuery()
-        val total = if (rs.next()) rs.getInt("total") else 0
-        rs.close()
-        stmt.close()
-        return total
+        ).use { stmt ->
+            val rs = stmt.executeQuery()
+            return if (rs.next()) rs.getInt("total") else 0
+        }
     }
 
     fun deleteAppointment(id: Int): Boolean {
@@ -5980,7 +5933,8 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             WHERE customer_id IS NULL AND counterparty_phone != ''
         """.trimIndent()
         var linked = 0
-        connection.prepareStatement(selectSql).executeQuery().use { rs ->
+        connection.prepareStatement(selectSql).use { stmt ->
+            val rs = stmt.executeQuery()
             while (rs.next()) {
                 val shopId = rs.getInt("shop_id")
                 val phone  = rs.getString("counterparty_phone")
