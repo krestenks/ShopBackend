@@ -101,7 +101,7 @@ const val QUICK_MESSAGE_MAX_COUNT = 20
 const val QUICK_MESSAGE_MAX_LENGTH = 1000
 const val THERAPIST_NAME_MAX_LENGTH = 60
 const val SHOP_NAME_MAX_LENGTH = 60
-const val SHOP_ADDRESS_MAX_LENGTH = 200
+const val SHOP_ADDRESS_MAX_LENGTH = 600
 const val SHOP_DIRECTIONS_MAX_LENGTH = 1000
 
 /** The largest amount accepted in one cell of the daily accounts, in øre (1,000,000 kr). */
