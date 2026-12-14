@@ -2162,8 +2162,11 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         FROM voice_call vc
         LEFT JOIN shops sh        ON sh.id = vc.shop_id
         LEFT JOIN customers c     ON c.id  = vc.customer_id
-        -- Join screening via explicit customer_id first; fall back to a phone match for unknown callers
-        LEFT JOIN customers cph   ON cph.phone = vc.from_phone
+        -- Screening via explicit customer_id first; otherwise one customer row by phone, the shop owner's row first
+        LEFT JOIN customers cph   ON cph.id = COALESCE(
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = vc.from_phone
+                              AND x.owner_id = (SELECT owner_id FROM shops WHERE id = vc.shop_id)),
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = vc.from_phone))
         LEFT JOIN customer_callapp_screening cs
                                   ON cs.customer_id = COALESCE(vc.customer_id, cph.id) AND cs.found = 1
     """.trimIndent()
@@ -5591,8 +5594,11 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                    ), 0) AS unread_count
             FROM sms_message m
             LEFT JOIN customers c     ON c.id    = m.customer_id
-            -- Resolve CallApp name: prefer explicit customer_id; fall back to phone match
-            LEFT JOIN customers cph   ON cph.phone = m.counterparty_phone
+            -- CallApp name via explicit customer_id first; otherwise one customer row by phone, the shop owner's row first
+            LEFT JOIN customers cph   ON cph.id = COALESCE(
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = m.counterparty_phone
+                              AND x.owner_id = (SELECT owner_id FROM shops WHERE id = m.shop_id)),
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = m.counterparty_phone))
             LEFT JOIN customer_callapp_screening cs
                                       ON cs.customer_id = COALESCE(m.customer_id, cph.id) AND cs.found = 1
             WHERE m.shop_id = ?
@@ -5679,7 +5685,10 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             FROM sms_message m
             JOIN shops s ON s.id = m.shop_id
             LEFT JOIN customers c   ON c.id = m.customer_id
-            LEFT JOIN customers cph ON cph.phone = m.counterparty_phone
+            LEFT JOIN customers cph ON cph.id = COALESCE(
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = m.counterparty_phone
+                              AND x.owner_id = (SELECT owner_id FROM shops WHERE id = m.shop_id)),
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = m.counterparty_phone))
             LEFT JOIN customer_callapp_screening cs
                                     ON cs.customer_id = COALESCE(m.customer_id, cph.id) AND cs.found = 1
             WHERE m.shop_id IN ($placeholders)
@@ -5745,7 +5754,10 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             FROM sms_message m
             LEFT JOIN shops sh      ON sh.id = m.shop_id
             LEFT JOIN customers c   ON c.id = m.customer_id
-            LEFT JOIN customers cph ON cph.phone = m.counterparty_phone
+            LEFT JOIN customers cph ON cph.id = COALESCE(
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = m.counterparty_phone
+                              AND x.owner_id = (SELECT owner_id FROM shops WHERE id = m.shop_id)),
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = m.counterparty_phone))
             LEFT JOIN customer_callapp_screening cs
                                     ON cs.customer_id = COALESCE(m.customer_id, cph.id) AND cs.found = 1
             WHERE m.shop_id IN ($ph)
@@ -5796,7 +5808,10 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             FROM sms_message m
             LEFT JOIN shops sh      ON sh.id = m.shop_id
             LEFT JOIN customers c   ON c.id = m.customer_id
-            LEFT JOIN customers cph ON cph.phone = m.counterparty_phone
+            LEFT JOIN customers cph ON cph.id = COALESCE(
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = m.counterparty_phone
+                              AND x.owner_id = (SELECT owner_id FROM shops WHERE id = m.shop_id)),
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = m.counterparty_phone))
             LEFT JOIN customer_callapp_screening cs
                                     ON cs.customer_id = COALESCE(m.customer_id, cph.id) AND cs.found = 1
             WHERE m.shop_id IN ($ph)
@@ -5882,7 +5897,10 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             FROM sms_message m
             JOIN shops s ON s.id = m.shop_id
             LEFT JOIN customers c   ON c.id = m.customer_id
-            LEFT JOIN customers cph ON cph.phone = m.counterparty_phone
+            LEFT JOIN customers cph ON cph.id = COALESCE(
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = m.counterparty_phone
+                              AND x.owner_id = (SELECT owner_id FROM shops WHERE id = m.shop_id)),
+                          (SELECT MIN(x.id) FROM customers x WHERE x.phone = m.counterparty_phone))
             LEFT JOIN customer_callapp_screening cs
                                     ON cs.customer_id = COALESCE(m.customer_id, cph.id) AND cs.found = 1
             WHERE m.shop_id IN ($placeholders)
