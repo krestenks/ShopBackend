@@ -2158,7 +2158,8 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                vc.state, vc.outcome, vc.is_active, vc.started_at, vc.ended_at,
                vc.linked_booking_id, vc.operator_phone,
                ${shopDisplayNameSql("sh")} AS shop_name,
-               EXISTS (SELECT 1 FROM customers x WHERE x.phone = vc.from_phone AND x.starred_at IS NOT NULL) AS starred
+               EXISTS (SELECT 1 FROM customers x WHERE x.phone = vc.from_phone AND x.starred_at IS NOT NULL
+                           AND (+x.owner_id = (SELECT owner_id FROM shops WHERE id = vc.shop_id) OR x.owner_id IS NULL)) AS starred
         FROM voice_call vc
         LEFT JOIN shops sh        ON sh.id = vc.shop_id
         LEFT JOIN customers c     ON c.id  = vc.customer_id
@@ -2697,27 +2698,35 @@ class DataBase(dbFileName: String = "ShopManager.db") {
         }
     }
 
-    /** Current star state for [phone]; false when the number has no customer row. */
-    fun isCustomerStarredByPhone(phone: String): Boolean {
+    /**
+     * Current star state for [phone]; false when the number has no customer row. With a [shopId]
+     * only the customer rows of that shop's owner count.
+     */
+    fun isCustomerStarredByPhone(phone: String, shopId: Int? = null): Boolean {
+        val ownerId = shopId?.let { getOwnerIdForShop(it) }
+        val ownerClause = if (ownerId != null) " AND (owner_id = ? OR owner_id IS NULL)" else ""
         connection.prepareStatement(
-            "SELECT 1 FROM customers WHERE phone = ? AND starred_at IS NOT NULL LIMIT 1"
+            "SELECT 1 FROM customers WHERE phone = ? AND starred_at IS NOT NULL$ownerClause LIMIT 1"
         ).use { stmt ->
             stmt.setString(1, phone)
+            if (ownerId != null) stmt.setInt(2, ownerId)
             return stmt.executeQuery().next()
         }
     }
 
     /**
      * Stars or un-stars the customer with [phone], creating the customer row if the number has
-     * none yet (a caller who never had a record). Returns the customer id.
+     * none yet. With a [shopId] only the customer rows of that shop's owner change. Returns the customer id.
      */
     fun setCustomerStarredByPhone(phone: String, starred: Boolean, shopId: Int? = null): Int {
         val id = ensureCustomerByPhone(phone, shopId)
-        // By phone, not id: customers.phone is not UNIQUE, and the lists read the star by phone, so
-        // a duplicate row left starred would make an un-star appear not to stick.
-        connection.prepareStatement("UPDATE customers SET starred_at = ? WHERE phone = ?").use { stmt ->
+        val ownerId = shopId?.let { getOwnerIdForShop(it) }
+        // By phone, not id: every row of this phone within the owner gets the same star.
+        val ownerClause = if (ownerId != null) " AND (owner_id = ? OR owner_id IS NULL)" else ""
+        connection.prepareStatement("UPDATE customers SET starred_at = ? WHERE phone = ?$ownerClause").use { stmt ->
             if (starred) stmt.setLong(1, System.currentTimeMillis()) else stmt.setNull(1, java.sql.Types.INTEGER)
             stmt.setString(2, phone)
+            if (ownerId != null) stmt.setInt(3, ownerId)
             stmt.executeUpdate()
         }
         return id
@@ -5676,7 +5685,8 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                    cs.name  AS callapp_name,
                    m.body   AS last_body,
                    m.created_at AS last_at,
-                   EXISTS (SELECT 1 FROM customers x WHERE x.phone = m.counterparty_phone AND x.starred_at IS NOT NULL) AS starred,
+                   EXISTS (SELECT 1 FROM customers x WHERE x.phone = m.counterparty_phone AND x.starred_at IS NOT NULL
+                           AND (+x.owner_id = (SELECT owner_id FROM shops WHERE id = m.shop_id) OR x.owner_id IS NULL)) AS starred,
                    (SELECT COUNT(*) FROM sms_message u
                     WHERE u.shop_id = m.shop_id
                       AND u.counterparty_phone = m.counterparty_phone
@@ -5749,7 +5759,8 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             SELECT m.id, m.shop_id, ${shopDisplayNameSql("sh")} AS shop_name, m.counterparty_phone, m.customer_id,
                    c.name AS customer_name, cs.name AS callapp_name,
                    m.direction, m.body, m.created_at,
-                   EXISTS (SELECT 1 FROM customers x WHERE x.phone = m.counterparty_phone AND x.starred_at IS NOT NULL) AS starred,
+                   EXISTS (SELECT 1 FROM customers x WHERE x.phone = m.counterparty_phone AND x.starred_at IS NOT NULL
+                           AND (+x.owner_id = (SELECT owner_id FROM shops WHERE id = m.shop_id) OR x.owner_id IS NULL)) AS starred,
                    (SELECT tr.translated_body FROM sms_translation tr WHERE tr.message_id = m.id LIMIT 1) AS translated_body
             FROM sms_message m
             LEFT JOIN shops sh      ON sh.id = m.shop_id
@@ -5804,7 +5815,8 @@ class DataBase(dbFileName: String = "ShopManager.db") {
             SELECT m.shop_id, ${shopDisplayNameSql("sh")} AS shop_name, m.counterparty_phone, m.customer_id,
                    c.name AS customer_name, cs.name AS callapp_name,
                    m.body AS last_body, m.created_at AS last_at,
-                   EXISTS (SELECT 1 FROM customers x WHERE x.phone = m.counterparty_phone AND x.starred_at IS NOT NULL) AS starred
+                   EXISTS (SELECT 1 FROM customers x WHERE x.phone = m.counterparty_phone AND x.starred_at IS NOT NULL
+                           AND (+x.owner_id = (SELECT owner_id FROM shops WHERE id = m.shop_id) OR x.owner_id IS NULL)) AS starred
             FROM sms_message m
             LEFT JOIN shops sh      ON sh.id = m.shop_id
             LEFT JOIN customers c   ON c.id = m.customer_id
@@ -5888,7 +5900,8 @@ class DataBase(dbFileName: String = "ShopManager.db") {
                    cs.name  AS callapp_name,
                    m.body   AS last_body,
                    m.created_at AS last_at,
-                   EXISTS (SELECT 1 FROM customers x WHERE x.phone = m.counterparty_phone AND x.starred_at IS NOT NULL) AS starred,
+                   EXISTS (SELECT 1 FROM customers x WHERE x.phone = m.counterparty_phone AND x.starred_at IS NOT NULL
+                           AND (+x.owner_id = (SELECT owner_id FROM shops WHERE id = m.shop_id) OR x.owner_id IS NULL)) AS starred,
                    (SELECT COUNT(*) FROM sms_message u
                     WHERE u.shop_id = m.shop_id
                       AND u.counterparty_phone = m.counterparty_phone

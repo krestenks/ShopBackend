@@ -811,8 +811,8 @@ class MobileApi(
                  * Keyed by phone because a call or message row may have no customer record yet; the
                  * record is created on demand. The shop must actually have had contact with that
                  * number (SMS or call), so a manager cannot create or flag customers for numbers
-                 * their shops never dealt with. The star is shared: it is on the customer, not on
-                 * the manager.
+                 * their shops never dealt with. The star is on the customer of the shop's owner, so all
+                 * managers of that owner see it and other owners do not.
                  */
                 get("/api/mobile/manager/shops/{shopId}/customer-star") {
                     val loginInfo = authenticateManager() ?: return@get
@@ -833,8 +833,9 @@ class MobileApi(
                     }
                     call.respond(
                         StarCustomerResponse(
-                            customerId = db.getCustomerIdByPhone(phone) ?: -1,
-                            starred = db.isCustomerStarredByPhone(phone),
+                            customerId = db.getOwnerIdForShop(shopId)?.let { db.getCustomerIdByPhoneForOwner(phone, it) }
+                                ?: db.getCustomerIdByPhone(phone) ?: -1,
+                            starred = db.isCustomerStarredByPhone(phone, shopId),
                         )
                     )
                 }

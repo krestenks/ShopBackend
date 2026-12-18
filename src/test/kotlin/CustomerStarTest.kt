@@ -155,4 +155,36 @@ class CustomerStarTest {
         assertTrue(db.getCustomersFlaggedForDeletion().none { it.id == id })
         assertNotNull(db.getCustomerById(id))
     }
+
+    @Test
+    fun `a star set at one owner's shop does not show at another owner's shop`() {
+        val db = freshDb()
+        val shopOwner1 = db.addShopForOwner(1, "Alpha", null, null)
+        val shopOwner2 = db.addShopForOwner(2, "Beta", null, null)
+        db.sms(shopOwner1); db.sms(shopOwner2)
+        db.createInboundCallLog(shopOwner2, "call-1", phone, "+4560000000")
+
+        db.setCustomerStarredByPhone(phone, true, shopOwner1)
+
+        assertTrue(db.isCustomerStarredByPhone(phone, shopOwner1))
+        assertFalse(db.isCustomerStarredByPhone(phone, shopOwner2))
+        assertTrue(db.getAllSmsConversationsAcrossShops(listOf(shopOwner1)).single().starred)
+        assertFalse(db.getAllSmsConversationsAcrossShops(listOf(shopOwner2)).single().starred)
+        assertFalse(db.getRecentCallsForShop(shopOwner2).single().starred)
+    }
+
+    @Test
+    fun `un-starring at one owner's shop leaves the other owner's star`() {
+        val db = freshDb()
+        val shopOwner1 = db.addShopForOwner(1, "Alpha", null, null)
+        val shopOwner2 = db.addShopForOwner(2, "Beta", null, null)
+        db.sms(shopOwner1); db.sms(shopOwner2)
+        db.setCustomerStarredByPhone(phone, true, shopOwner1)
+        db.setCustomerStarredByPhone(phone, true, shopOwner2)
+
+        db.setCustomerStarredByPhone(phone, false, shopOwner2)
+
+        assertTrue(db.isCustomerStarredByPhone(phone, shopOwner1))
+        assertFalse(db.isCustomerStarredByPhone(phone, shopOwner2))
+    }
 }
